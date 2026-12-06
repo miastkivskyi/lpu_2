@@ -1,360 +1,432 @@
-const SUPABASE_URL="https://zaoiiafrryeajwoltzvo.supabase.co";
-const SUPABASE_KEY="sb_publishable_ACM7uhhC3PKQxIxvqywgAA_0MuWsE2Y";
-const TABLE="clinic_extra_specialties", SESSION_KEY="lpu2_session";
-const CLINICS_TABLE="lpu_clinics", VISIBILITY_TABLE="clinic_visibility", DELETE_REQUESTS_TABLE="clinic_deletion_requests", CORRECTIONS_TABLE="specialty_corrections", SPECIALTY_VISIBILITY_TABLE="clinic_specialty_visibility";
-const $=id=>document.getElementById(id);
-let DB=[],filtered=[],EXTRA=[],ADDED_CLINICS=[],HIDDEN_CLINICS=[],HIDDEN_SPECIALTIES=[],DELETE_REQUESTS=[],CORRECTIONS=[],CHANGE_LOG=[],SESSION=null,PROFILE=null,pendingAdd=null,pendingCorrection=null;
-const norm=s=>String(s||"").toLocaleLowerCase("uk").normalize("NFC").replace(/[’‘`]/g,"'").replace(/\s+/g," ").trim();
-const uniq=a=>[...new Set(a.filter(Boolean))].sort((a,b)=>a.localeCompare(b,"uk"));
-function esc(v){return String(v??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));}
-function setStatus(msg,error=false){$("status").textContent=msg;$("status").classList.toggle("error",error);}
-function apiHeaders(extra={}){return {apikey:SUPABASE_KEY,Authorization:`Bearer ${SESSION?.access_token||SUPABASE_KEY}`,...extra};}
-async function api(path,options={}){const r=await fetch(`${SUPABASE_URL}${path}`,{...options,headers:apiHeaders(options.headers||{})});const t=await r.text();if(!r.ok)throw new Error(`${r.status}: ${t}`);return t?JSON.parse(t):null;}
-async function restoreSession(){
- try{const saved=JSON.parse(sessionStorage.getItem(SESSION_KEY)||"null");if(saved?.access_token&&saved?.expires_at>Date.now()/1000){SESSION=saved;await loadProfile();return true;}}
- catch(e){console.warn("Session restore:",e);}
- SESSION=null;PROFILE=null;sessionStorage.removeItem(SESSION_KEY);return false;
+// Карта ЛПУ 3.0 — карта, пошук клінік, картка клініки
+let map, cluster;
+// Додаткові стилі (рівні, списки з пошуком) — окремим файлом.
+document.head.insertAdjacentHTML("beforeend", `<link rel="stylesheet" href="ui.css">`);
+
+const markerById = new Map();
+const state = { tab: "clinics", specs: [], clinics: [], text: "", city: "", district: "", cats: new Set() };
+let lastResult = [], listLimit = 150, openClinicId = null;
+
+// ---------- карта ----------
+function iconFor(loc) {
+  const c = CAT[loc.categories?.[0]] || { color: "#475569" };
+  const multi = loc.level ? `<i>${esc(loc.level)}</i>` : "";
+  return L.divIcon({ className: "pin", html: `<span style="--c:${c.color}">${multi}</span>`, iconSize: [26, 26], iconAnchor: [13, 13], popupAnchor: [0, -12] });
 }
-async function anonymousSignIn(){
- const r=await fetch(`${SUPABASE_URL}/auth/v1/signup`,{method:"POST",headers:{apikey:SUPABASE_KEY,"Content-Type":"application/json"},body:JSON.stringify({})});
- const t=await r.text();if(!r.ok)throw new Error(`Не вдалося створити сесію: ${t}`);
- const d=JSON.parse(t);SESSION={...d,expires_at:Math.floor(Date.now()/1000)+(d.expires_in||3600)};
- sessionStorage.setItem(SESSION_KEY,JSON.stringify(SESSION));
-}
-async function loadProfile(){const rows=await api(`/rest/v1/lpu_user_profiles?select=surname,is_admin&user_id=eq.${encodeURIComponent(SESSION.user.id)}`);PROFILE=rows[0]||null;}
-async function ensureRegularProfile(surname){
- const userId=SESSION?.user?.id;
- if(!userId)throw new Error("Не вдалося отримати ID користувача. Спробуй увійти ще раз.");
- const profilePath=`/rest/v1/lpu_user_profiles?select=surname,is_admin&user_id=eq.${encodeURIComponent(userId)}`;
- // Перевіряємо профіль перед INSERT. Upsert не використовуємо, бо він вимагає UPDATE-політику RLS.
- const existing=await api(profilePath);
- if(existing?.length){PROFILE=existing[0];return;}
- try{
-  await api("/rest/v1/lpu_user_profiles",{
-   method:"POST",
-   headers:{"Content-Type":"application/json",Prefer:"return=representation"},
-   body:JSON.stringify({user_id:userId,surname,is_admin:false})
+function makeCluster(cls) {
+  return L.markerClusterGroup({
+    showCoverageOnHover: false, maxClusterRadius: 48, spiderfyOnMaxZoom: true, chunkedLoading: true,
+    iconCreateFunction: cl => {
+      const n = cl.getChildCount(), size = n < 10 ? 34 : n < 100 ? 40 : 48;
+      return L.divIcon({ className: "cluster " + cls, html: `<span>${n}</span>`, iconSize: [size, size] });
+    },
   });
- }catch(err){
-  // Якщо паралельний запит уже створив профіль, перечитуємо його.
-  if(!/409|23505|duplicate key|already exists/i.test(String(err.message||"")))throw err;
- }
- await loadProfile();
- if(!PROFILE)throw new Error("Профіль не створено або не вдалося його прочитати.");
+}
+function initMap() {
+  map = L.map("map", { zoomControl: false }).setView([49.0, 31.4], 6);
+  L.control.zoom({ position: "bottomright" }).addTo(map);
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19, className: "tiles",
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+  }).addTo(map);
+  cluster = makeCluster("");
+  map.addLayer(cluster);
+  renderLegend();
+}
+function renderLegend() {
+  $("legend").innerHTML = state.tab === "rare"
+    ? `<span><i style="background:#f59e0b"></i>Клініка з рідкісними послугами (число — кількість записів)</span>`
+    : CATS.map(c => `<span><i style="background:${c.color}"></i>${esc(c.label)}</span>`).join("");
+}
+function fitTo(points) {
+  if (!points.length) return;
+  map.flyToBounds(L.latLngBounds(points).pad(0.08), { maxZoom: 15, duration: 0.6 });
 }
 
-async function registerUser(surname,password){
- surname=surname.trim();if(surname.length<2||surname.length>80)throw new Error("Вкажи коректне прізвище (2–80 символів).");
- if(!SESSION)await anonymousSignIn();
- if(password){
-  const r=await fetch(`${SUPABASE_URL}/functions/v1/admin-login`,{method:"POST",headers:{apikey:SUPABASE_KEY,Authorization:`Bearer ${SESSION.access_token}`,"Content-Type":"application/json"},body:JSON.stringify({surname,password})});
-  const t=await r.text();if(!r.ok)throw new Error(`Вхід адміністратора не виконано: ${t}`);PROFILE=JSON.parse(t).profile;
- }else{
-  await ensureRegularProfile(surname);
- }
- if(!PROFILE)throw new Error("Не вдалося завантажити профіль.");
- sessionStorage.setItem(SESSION_KEY,JSON.stringify(SESSION));await loadExtra();refreshDatalist();run();renderUser();renderAdminWorkspace();closeAuth();
- setStatus(`Вхід виконано: ${PROFILE.surname}${PROFILE.is_admin?" (адміністратор)":""}.`);
- if(pendingAdd){const task=pendingAdd;pendingAdd=null;await addSpecialty(task.clinic,null,task.specialty);}
- if(pendingCorrection){const task=pendingCorrection;pendingCorrection=null;await proposeCorrection(task.clinic,task.specialty);}
-}
-function logout(){sessionStorage.removeItem(SESSION_KEY);SESSION=null;PROFILE=null;window.location.reload();}
-function renderUser(){
- const signed=$("userSignedIn");
- if(PROFILE){
-  signed.hidden=false;$("loginOpen").hidden=true;
-  const identity=$("userIdentity");if(identity)identity.textContent=PROFILE.surname;
-  const role=$("userRole");if(role)role.textContent=PROFILE.is_admin?"Адміністратор":"Користувач";
-  signed.classList.toggle("admin-user",!!PROFILE.is_admin);
- }
- else{signed.hidden=true;$("loginOpen").hidden=false;}
-}
-async function loadExtra(){
- const [extra,added,hidden,hiddenSpecs]=await Promise.all([
-  api(`/rest/v1/${TABLE}?select=id,clinic_name,specialty,added_by_surname,is_admin,created_at&order=created_at.desc`),
-  api(`/rest/v1/${CLINICS_TABLE}?select=id,clinic,locations,specialties,added_by_surname,created_at&order=created_at.desc`),
-  api(`/rest/v1/${VISIBILITY_TABLE}?select=clinic_name,is_hidden`),
-  api(`/rest/v1/${SPECIALTY_VISIBILITY_TABLE}?select=clinic_name,specialty,is_hidden`).catch(err=>{console.warn("Таблиця прихованих спеціальностей ще не налаштована:",err);return [];})
- ]);
- EXTRA=extra||[];ADDED_CLINICS=added||[];HIDDEN_CLINICS=(hidden||[]).filter(x=>x.is_hidden).map(x=>norm(x.clinic_name));HIDDEN_SPECIALTIES=(hiddenSpecs||[]).filter(x=>x.is_hidden);
- if(PROFILE?.is_admin){
-  const [requests,corrections,history]=await Promise.all([
-   api(`/rest/v1/${DELETE_REQUESTS_TABLE}?select=*&status=eq.pending&order=created_at.asc`),
-   api(`/rest/v1/${CORRECTIONS_TABLE}?select=*&order=created_at.desc`),
-   api(`/rest/v1/lpu_change_archive?select=*&order=created_at.desc&limit=500`)
-  ]);
-  DELETE_REQUESTS=requests||[];CORRECTIONS=corrections||[];CHANGE_LOG=history||[];
- }else{
-  const corrections=await api(`/rest/v1/${CORRECTIONS_TABLE}?select=*&status=eq.approved`);
-  CORRECTIONS=corrections||[];DELETE_REQUESTS=[];CHANGE_LOG=[];
- }
-}
-function openAuth(clinic,inputId){pendingCorrection=null;pendingAdd=clinic?{clinic,inputId,specialty:$(inputId)?.value?.trim()||""}:null;$("authError").textContent="";$("authForm").reset();$("authModal").hidden=false;document.body.classList.add("modal-open");setTimeout(()=>$("surname").focus(),30);}
-function closeAuth(){$("authModal").hidden=true;document.body.classList.remove("modal-open");}
-function setupAutocomplete(inputId,getItems){
- const input=$(inputId),field=input.closest(".field");
- const menu=document.createElement("div");
- menu.className="autocomplete-menu";menu.hidden=true;menu.setAttribute("role","listbox");
- field.appendChild(menu);
- function render(){
-  const q=norm(input.value);
-  const items=getItems().filter(x=>!q||norm(x).includes(q)).slice(0,300);
-  menu.innerHTML=items.length?items.map((item,i)=>`<button type="button" class="autocomplete-option" role="option" data-value="${esc(item)}">${esc(item)}</button>`).join(""):'<div class="autocomplete-empty">Нічого не знайдено</div>';
-  menu.hidden=false;
- }
- input.addEventListener("focus",render);
- input.addEventListener("input",render);
- menu.addEventListener("mousedown",e=>e.preventDefault());
- menu.addEventListener("click",e=>{
-  const option=e.target.closest(".autocomplete-option");if(!option)return;
-  input.value=option.dataset.value;menu.hidden=true;run();
- });
- input.addEventListener("keydown",e=>{
-  if(e.key==="Escape")menu.hidden=true;
-  if(e.key==="ArrowDown"&&!menu.hidden){e.preventDefault();menu.querySelector(".autocomplete-option")?.focus();}
- });
- document.addEventListener("click",e=>{if(!field.contains(e.target))menu.hidden=true;});
+function popupHtml(loc) {
+  const c = loc.clinic, selected = new Set(state.specs);
+  const all = [...c.specs].map(k => ({ k, label: DB.specs.get(k) })).sort((a, b) => (selected.has(b.k) - selected.has(a.k)) || byUk(a.label, b.label));
+  const shown = all.slice(0, 10);
+  const cats = (loc.categories || []).map(k => `<span class="tag" style="--c:${(CAT[k] || {}).color || "#475569"}">${esc((CAT[k] || {}).label || k)}</span>`).join("");
+  const rareN = rareAt(loc).length;
+  return `<div class="pop">
+    <h3>${esc(c.name)}</h3>
+    <p class="addr">${esc(loc.address)}</p>
+    <p class="meta">${esc(loc.city)}${loc.district ? " · " + esc(loc.district) : ""}${loc.level ? ` · рівень ${esc(loc.level)}` : ""}</p>
+    <div class="tags">${cats}</div>
+    ${all.length ? `<div class="specs">${shown.map(s => `<span class="${selected.has(s.k) ? "hit" : ""}">${esc(s.label)}</span>`).join("")}${all.length > shown.length ? `<span class="more">+${all.length - shown.length}</span>` : ""}</div>` : ""}
+    ${rareN ? `<p class="rare-note">★ ${rareN} ${plural(rareN, "рідкісна послуга", "рідкісні послуги", "рідкісних послуг")} за цією адресою</p>` : ""}
+    <div class="pop-actions"><button type="button" class="primary" data-open-clinic="${c.id}" data-loc="${loc.id}">Детальніше</button><a href="https://www.google.com/maps/dir/?api=1&destination=${loc.lat},${loc.lng}" target="_blank" rel="noopener">Маршрут ↗</a></div>
+  </div>`;
 }
 
-function init(){
- const specs=uniq(DB.flatMap(c=>allSpecs(c)));
- const cities=uniq(DB.flatMap(c=>(c.locations||[]).map(l=>l.city)));
- setupAutocomplete("specialty",()=>uniq(allClinics().flatMap(c=>allSpecs(c))));
- setupAutocomplete("city",()=>uniq(allClinics().flatMap(c=>(c.locations||[]).map(l=>l.city))));
- $("specialty").addEventListener("input",run);$("city").addEventListener("input",run);$("clinicSearch").addEventListener("input",run);
- $("clear").addEventListener("click",()=>{
-  $("specialty").value="";
-  $("city").value="";
-  $("clinicSearch").value="";
-  run();
- });
- $("showAdded").addEventListener("click",showAdded);$("closeAdded").addEventListener("click",()=>$("addedPanel").hidden=true);
- $("results").addEventListener("click",handleCardClick);$("addedList").addEventListener("click",handleCardClick);
- $("authForm").addEventListener("submit",async e=>{
-  e.preventDefault();$("authError").textContent="";const btn=$("authForm").querySelector("button[type=submit]");btn.disabled=true;
-  try{await registerUser($("surname").value,$("adminPassword").value);}
-  catch(err){$("authError").textContent=err.message;}
-  finally{btn.disabled=false;}
- });
- document.querySelectorAll("[data-close-auth]").forEach(el=>el.addEventListener("click",()=>{pendingAdd=null;pendingCorrection=null;closeAuth();}));
- document.addEventListener("keydown",e=>{if(e.key==="Escape"&&!$("authModal").hidden){pendingAdd=null;pendingCorrection=null;closeAuth();}});
- $("logout").addEventListener("click",logout);
- $("loginOpen").addEventListener("click",()=>{pendingAdd=null;pendingCorrection=null;openAuth(null,null);});
- $("addClinicOpen")?.addEventListener("click",()=>{ $("clinicError").textContent="";$("clinicForm").reset();$("clinicModal").hidden=false;document.body.classList.add("modal-open"); });
- document.querySelectorAll("[data-close-clinic]").forEach(el=>el.addEventListener("click",()=>{ $("clinicModal").hidden=true;document.body.classList.remove("modal-open"); }));
- $("clinicForm")?.addEventListener("submit",submitNewClinic);
- $("showDeletionRequests")?.addEventListener("click",()=>renderAdminQueue("deletions"));
- $("showCorrectionRequests")?.addEventListener("click",()=>renderAdminQueue("corrections"));
- $("showChangeArchive")?.addEventListener("click",()=>{const box=$("changeArchive");if(!box)return;box.hidden=!box.hidden;if(!box.hidden)renderChangeArchive();});
- $("archiveSearch")?.addEventListener("input",renderChangeArchive);
- $("archiveType")?.addEventListener("change",renderChangeArchive);
- renderAdminWorkspace();run();renderUser();
-}
-function allClinics(){
- const base=DB.filter(c=>!HIDDEN_CLINICS.includes(norm(c.clinic)));
- const added=ADDED_CLINICS.map(c=>({...c,_isAdded:true}));
- return [...base,...added];
-}
-function archiveValue(value){
- if(value===null||value===undefined||value==="")return "—";
- if(typeof value==="object")return JSON.stringify(value);
- return String(value);
-}
-function archiveDescription(row){
- const before=row.old_data||{},after=row.new_data||{};
- const name=after.clinic||before.clinic||after.clinic_name||before.clinic_name||"";
- const specialty=after.specialty||before.specialty||after.original_specialty||before.original_specialty||"";
- const corrected=after.corrected_specialty||before.corrected_specialty||"";
- const actor=row.actor_surname||"Невідомо";
- const actionLabels={INSERT:"Додано",UPDATE:"Змінено",DELETE:"Видалено"};
- const label=actionLabels[row.action]||row.action;
- let detail="";
- if(row.entity_table==="lpu_clinics")detail=after.clinic||before.clinic||"Клініка";
- else if(row.entity_table==="clinic_extra_specialties")detail=`${specialty} · ${name}`;
- else if(row.entity_table==="specialty_corrections")detail=`${specialty}${corrected?` → ${corrected}`:""} · ${name}`;
- else if(row.entity_table==="clinic_visibility")detail=`${after.clinic_name||before.clinic_name||"Клініка"} · ${after.is_hidden?"приховано":"відновлено"}`;
- else if(row.entity_table==="clinic_deletion_requests")detail=`Заявка: ${name||"клініка"} · ${after.status||before.status||""}`;
- else detail=name||specialty||row.entity_table;
- return {label,detail,actor};
-}
-function renderChangeArchive(){
- if(!PROFILE?.is_admin)return;
- const query=norm($("archiveSearch")?.value||""),type=$("archiveType")?.value||"";
- const rows=CHANGE_LOG.filter(row=>{
-  if(type&&row.entity_table!==type)return false;
-  const d=archiveDescription(row);
-  return !query||norm([d.detail,d.actor,row.entity_table,d.label,JSON.stringify(row.old_data),JSON.stringify(row.new_data)].join(" ")).includes(query);
- });
- if(!$("archiveRows"))return;
- $("archiveRows").innerHTML=rows.length?rows.map(row=>{
-  const d=archiveDescription(row),date=row.created_at?new Date(row.created_at).toLocaleString("uk-UA"):"";
-  return `<article class="archive-entry"><div class="archive-entry-top"><span class="archive-action">${esc(d.label)}</span><time>${esc(date)}</time></div><strong>${esc(d.detail)}</strong><div class="archive-meta">Таблиця: ${esc(row.entity_table)} · Виконав: ${esc(d.actor)}</div><details><summary>Деталі зміни</summary><div class="archive-diff"><div><b>До зміни</b><pre>${esc(archiveValue(row.old_data))}</pre></div><div><b>Після зміни</b><pre>${esc(archiveValue(row.new_data))}</pre></div></div></details></article>`;
- }).join(""):'<p class="muted">За вибраними умовами записів не знайдено.</p>';
-}
-
-function renderAdminWorkspace(){
- const panel=$("adminWorkspace");if(!panel)return;
- panel.hidden=!PROFILE?.is_admin;
- if(PROFILE?.is_admin){
-  if($("deletionCount"))$("deletionCount").textContent=String(DELETE_REQUESTS.length);
-  if($("correctionCount"))$("correctionCount").textContent=String(CORRECTIONS.filter(x=>x.status==="pending").length);
- }
-}
-async function submitNewClinic(e){
- e.preventDefault();if(!PROFILE?.is_admin)return;
- const btn=$("clinicForm").querySelector("button[type=submit]");btn.disabled=true;$("clinicError").textContent="";
- const clinic=$("clinicName").value.trim(),city=$("clinicCity").value.trim(),address=$("clinicAddress").value.trim(),level=$("clinicLevel").value.trim();
- const specialties=$("clinicSpecialties").value.split(",").map(x=>x.trim()).filter(Boolean);
- try{
-  await api(`/rest/v1/${CLINICS_TABLE}`,{method:"POST",headers:{"Content-Type":"application/json",Prefer:"return=representation"},body:JSON.stringify({clinic,locations:[{city,address,level}],specialties,added_by_surname:PROFILE.surname,user_id:SESSION.user.id})});
-  $("clinicModal").hidden=true;document.body.classList.remove("modal-open");await reloadData();setStatus(`Клініку «${clinic}» додано до бази.`);
- }catch(err){$("clinicError").textContent=`Не вдалося додати клініку: ${err.message}`;}
- finally{btn.disabled=false;}
-}
-async function deleteClinic(clinic){
- if(!PROFILE?.is_admin)return;
- if(!confirm(`Підтвердити видалення клініки «${clinic.clinic}»?`))return;
- try{
-  if(clinic._isAdded){
-   await api(`/rest/v1/${CLINICS_TABLE}?id=eq.${clinic.id}`,{method:"DELETE"});
-  }else{
-   await api(`/rest/v1/${VISIBILITY_TABLE}`,{method:"POST",headers:{"Content-Type":"application/json",Prefer:"resolution=merge-duplicates,return=minimal"},body:JSON.stringify({clinic_name:clinic.clinic,is_hidden:true,updated_by:PROFILE.surname})});
+// ---------- фільтрація клінік ----------
+function matches(loc) {
+  const c = loc.clinic;
+  if (c.hidden) return false;
+  if (state.city && loc.cityKey !== state.city) return false;
+  if (state.district && loc.district !== state.district) return false;
+  if (state.cats.size && !loc.categories?.some(k => state.cats.has(k))) return false;
+  if (state.clinics.length && !state.clinics.includes(c.id)) return false;
+  for (const s of state.specs) if (!c.specs.has(s)) return false;
+  if (state.text) {
+    const t = state.text;
+    if (!c.key.includes(t) && ![...c.specs].some(k => k.includes(t)) && !norm(loc.address).includes(t)) return false;
   }
-  await reloadData();setStatus(`Клініку «${clinic.clinic}» видалено з активного списку.`);
- }catch(err){setStatus(`Не вдалося видалити клініку: ${err.message}`,true);}
+  return true;
 }
-async function proposeCorrection(clinic,specialty){
- if(!PROFILE||!SESSION){pendingCorrection={clinic,specialty};$("authError").textContent="";$("authForm").reset();$("authModal").hidden=false;document.body.classList.add("modal-open");setTimeout(()=>$("surname").focus(),30);setStatus("Увійдіть за прізвищем, щоб запропонувати зміну спеціальності.");return;}
- const corrected=prompt(`Запропонуйте скореговану назву для «${specialty}»:`,specialty);
- if(corrected===null)return;
- if(!corrected.trim()||norm(corrected)===norm(specialty)){setStatus("Вкажіть іншу назву спеціальності.",true);return;}
- try{
-  await api(`/rest/v1/${CORRECTIONS_TABLE}`,{method:"POST",headers:{"Content-Type":"application/json",Prefer:"return=minimal"},body:JSON.stringify({clinic_name:clinic,original_specialty:specialty,corrected_specialty:corrected.trim(),submitted_by_surname:PROFILE.surname,user_id:SESSION.user.id,status:"pending"})});
-  setStatus("Пропозицію щодо спеціальності передано адміністратору на розгляд.");
- }catch(err){setStatus(`Не вдалося надіслати коригування: ${err.message}`,true);}
+function apply({ fit = true } = {}) {
+  if (state.tab !== "clinics") return;
+  const res = DB.locs.filter(matches);
+  lastResult = res;
+  cluster.clearLayers(); markerById.clear();
+  cluster.addLayers(res.map(loc => {
+    const m = L.marker([loc.lat, loc.lng], { icon: iconFor(loc), title: loc.clinic.name });
+    m.bindPopup(() => popupHtml(loc), { maxWidth: 320, minWidth: 260 });
+    markerById.set(loc.id, m);
+    return m;
+  }));
+  if (fit) fitTo(res.map(l => [l.lat, l.lng]));
+  renderList(res); renderChips(); syncHash();
 }
-async function reviewRequest(table,id,status){
- if(!PROFILE?.is_admin)return;
- try{
-  await api(`/rest/v1/${table}?id=eq.${id}`,{method:"PATCH",headers:{"Content-Type":"application/json",Prefer:"return=minimal"},body:JSON.stringify({status,reviewed_by:PROFILE.surname,reviewed_at:new Date().toISOString()})});
-  await reloadData();renderAdminQueue(table===DELETE_REQUESTS_TABLE?"deletions":"corrections");
-  setStatus(status==="approved"?"Заявку підтверджено.":"Заявку відхилено.");
- }catch(err){setStatus(`Не вдалося оновити заявку: ${err.message}`,true);}
+function renderList(res) {
+  const groups = new Map();
+  for (const l of res) (groups.get(l.clinic.id) || groups.set(l.clinic.id, []).get(l.clinic.id)).push(l);
+  const items = [...groups.values()].sort((a, b) => byUk(a[0].clinic.name, b[0].clinic.name));
+  $("count").textContent = items.length.toLocaleString("uk");
+  $("countLabel").textContent = `${plural(items.length, "заклад", "заклади", "закладів")} · ${res.length.toLocaleString("uk")} ${plural(res.length, "адреса", "адреси", "адрес")}`;
+  $("list").innerHTML = items.length ? items.slice(0, listLimit).map(locs => {
+    const c = locs[0].clinic, l0 = locs[0];
+    const dots = [...new Set(locs.flatMap(l => l.categories || []))].map(k => `<i title="${esc((CAT[k] || {}).label || k)}" style="background:${(CAT[k] || {}).color || "#475569"}"></i>`).join("");
+    const hits = state.specs.map(k => `<span class="hit">${esc(DB.specs.get(k))}</span>`).join("");
+    const rare = locs.reduce((n, l) => n + rareAt(l).length, 0);
+    const lv = levelText(locs);
+    return `<button class="item" type="button" data-focus="${l0.id}">
+      <div class="item-top"><strong>${esc(c.name)}</strong><span class="dots">${dots}</span></div>
+      <div class="item-addr">${esc(l0.address)}${locs.length > 1 ? ` <em>+ ще ${locs.length - 1}</em>` : ""}</div>
+      <div class="item-meta">${esc(l0.city)}${l0.district ? " · " + esc(l0.district) : ""}${lv ? ` · <b class="lvl">${lv}</b>` : ""}${rare ? ` · <b class="star">★ ${rare}</b>` : ""}</div>
+      ${hits ? `<div class="item-hits">${hits}</div>` : ""}
+    </button>`;
+  }).join("") + (items.length > listLimit ? `<button class="more-btn" data-more type="button">Показати ще (${items.length - listLimit})</button>` : "")
+    : `<div class="empty"><b>Нічого не знайдено</b><p>Спробуйте прибрати частину фільтрів або обрати інше місто.</p></div>`;
 }
-function renderAdminQueue(kind){
- if(!PROFILE?.is_admin)return;
- const box=$("adminQueue");box.hidden=false;
- const rows=kind==="deletions"?DELETE_REQUESTS:CORRECTIONS.filter(x=>x.status==="pending");
- box.innerHTML=`<div class="queue-heading"><strong>${kind==="deletions"?"Заявки на видалення клінік":"Запропоновані коригування спеціальностей"}</strong></div>`+
- (rows.length?rows.map(x=>`<div class="queue-row"><div><strong>${esc(kind==="deletions"?x.clinic_name:x.clinic_name)}</strong><div class="muted">${kind==="deletions"?"Запропонував: "+esc(x.requested_by_surname):esc(x.original_specialty)+" → "+esc(x.corrected_specialty)+" · запропонував: "+esc(x.submitted_by_surname)}</div></div><div class="queue-actions"><button class="approve-btn" data-review-table="${kind==="deletions"?DELETE_REQUESTS_TABLE:CORRECTIONS_TABLE}" data-review-id="${x.id}" data-review-status="approved">${kind==="deletions"?"Підтвердити видалення":"Затвердити"}</button><button class="reject-btn" data-review-table="${kind==="deletions"?DELETE_REQUESTS_TABLE:CORRECTIONS_TABLE}" data-review-id="${x.id}" data-review-status="rejected">Відхилити</button></div></div>`).join(""):'<p class="muted">Немає заявок на розгляді.</p>');
- box.querySelectorAll("[data-review-id]").forEach(btn=>btn.addEventListener("click",async()=>{
-  const id=btn.dataset.reviewId,status=btn.dataset.reviewStatus,table=btn.dataset.reviewTable;
-  if(kind==="deletions"&&status==="approved"){
-   const req=DELETE_REQUESTS.find(x=>String(x.id)===String(id));
-   const clinic=allClinics().find(c=>norm(c.clinic)===norm(req?.clinic_name));
-   if(clinic){
-    try{
-     if(clinic._isAdded) await api(`/rest/v1/${CLINICS_TABLE}?id=eq.${clinic.id}`,{method:"DELETE"});
-     else await api(`/rest/v1/${VISIBILITY_TABLE}`,{method:"POST",headers:{"Content-Type":"application/json",Prefer:"resolution=merge-duplicates,return=minimal"},body:JSON.stringify({clinic_name:clinic.clinic,is_hidden:true,updated_by:PROFILE.surname})});
-    }catch(err){setStatus(`Не вдалося видалити клініку: ${err.message}`,true);return;}
-   }
-  }
-  await reviewRequest(table,id,status);
- }));
+function levelText(locs) {
+  const lv = [...new Set(locs.map(l => String(l.level || "").trim()).filter(Boolean))].sort();
+  if (!lv.length) return "";
+  return lv.length === 1 ? `Рівень ${lv[0]}` : `Рівні ${lv[0]}–${lv[lv.length - 1]}`;
 }
-async function reloadData(){
- await loadExtra();
- const specs=uniq(allClinics().flatMap(c=>Array.isArray(c.specialties)?c.specialties:[]).concat(EXTRA.map(x=>x.specialty)));
- run();renderAdminWorkspace();
+function focusLoc(id) {
+  const m = markerById.get(id); if (!m) return;
+  if (innerWidth < 860) document.body.classList.remove("show-panel");
+  cluster.zoomToShowLayer(m, () => { map.panTo(m.getLatLng()); m.openPopup(); });
 }
 
-function handleCardClick(e){
- const toggle=e.target.closest("[data-toggle-specialties]");
- if(toggle){const panel=$(toggle.getAttribute("aria-controls"));panel.hidden=!panel.hidden;toggle.setAttribute("aria-expanded",String(!panel.hidden));return;}
- const add=e.target.closest("[data-add-specialty]");
- if(add){const clinic=add.dataset.clinic,inputId=add.dataset.input;if(!PROFILE||!SESSION){openAuth(clinic,inputId);return;}addSpecialty(clinic,inputId);return;}
- const delBase=e.target.closest("[data-delete-base-specialty]");if(delBase){deleteBaseSpecialty(delBase.dataset.clinic,delBase.dataset.specialty);return;}
- const del=e.target.closest("[data-delete-specialty]");if(del){deleteSpecialty(Number(del.dataset.id));return;}
- const adminDel=e.target.closest("[data-admin-delete-clinic]");if(adminDel){const c=allClinics().find(x=>x.clinic===adminDel.dataset.adminDeleteClinic);if(c)deleteClinic(c);return;}
- const correction=e.target.closest("[data-propose-correction]");if(correction){proposeCorrection(correction.dataset.clinic,correction.dataset.originalSpecialty);return;}
+// ---------- підказки пошуку ----------
+let active = -1;
+const specCount = new Map();
+function countSpec(k) {
+  if (!specCount.has(k)) specCount.set(k, [...DB.clinics.values()].filter(c => !c.hidden && c.specs.has(k) && c.locs.length).length);
+  return specCount.get(k);
 }
-function run(){
- const query=norm($("specialty").value);
- const city=norm($("city").value);
- const clinicQuery=norm($("clinicSearch").value);
- const started=!!query||!!city||!!clinicQuery;
- $("resultbar").hidden=!started;$("results").hidden=!started;$("empty").hidden=true;
- if(!started){$("results").innerHTML="";$("summary").textContent="Оберіть місто, введіть спеціальність або назву клініки.";return;}
- filtered=allClinics().map(c=>{
-  if(clinicQuery&&!norm(c.clinic).includes(clinicQuery))return null;
-  const locs=(c.locations||[]).filter(l=>!city||norm(l.city).includes(city));
-  if(!locs.length)return null;
-  const matching=allSpecs(c).filter(s=>!query||norm(s).includes(query));
-  if(query&&!matching.length)return null;
-  return {...c,matching,shownLocations:locs};
- }).filter(Boolean);
- $("summary").textContent=`Знайдено клінік: ${filtered.length.toLocaleString("uk-UA")}${query?" за спеціальністю":""}${city?` у місті ${$("city").value}`:""}${clinicQuery?" за назвою клініки":""}`;
- $("results").innerHTML=filtered.map((c,i)=>renderCard(c,i)).join("");$("empty").hidden=filtered.length>0;
+function suggestions(q) {
+  const t = norm(q); if (!t) return [];
+  const specs = [...DB.specs.entries()].filter(([k]) => k.includes(t) && !state.specs.includes(k) && countSpec(k))
+    .map(([k, label]) => ({ type: "spec", k, label, n: countSpec(k), score: k.startsWith(t) ? 0 : 1 }))
+    .sort((a, b) => a.score - b.score || b.n - a.n).slice(0, 8);
+  const clinics = [...DB.clinics.values()].filter(c => !c.hidden && c.key.includes(t) && c.locs.length && !state.clinics.includes(c.id))
+    .map(c => ({ type: "clinic", k: c.id, label: c.name, n: c.locs.length, score: c.key.startsWith(t) ? 0 : 1 }))
+    .sort((a, b) => a.score - b.score || byUk(a.label, b.label)).slice(0, 8);
+  return [...specs, ...clinics];
 }
-function extrasFor(clinic){return EXTRA.filter(x=>norm(x.clinic_name)===norm(clinic));}
-function effectiveSpecialty(clinic,specialty){
- const correction=CORRECTIONS.find(x=>x.status==="approved"&&norm(x.clinic_name)===norm(clinic)&&norm(x.original_specialty)===norm(specialty));
- return correction?.corrected_specialty?.trim()||specialty;
+function renderSuggest() {
+  const list = suggestions($("q").value), box = $("suggest");
+  if (!list.length) { box.hidden = true; return; }
+  active = -1;
+  let html = "", last = "";
+  list.forEach((s, i) => {
+    if (s.type !== last) { html += `<div class="sg-head">${s.type === "spec" ? "Спеціальності" : "Клініки"}</div>`; last = s.type; }
+    html += `<button type="button" class="sg" role="option" data-i="${i}"><span>${esc(s.label)}</span><small>${s.n} ${s.type === "spec" ? plural(s.n, "клініка", "клініки", "клінік") : plural(s.n, "адреса", "адреси", "адрес")}</small></button>`;
+  });
+  box.innerHTML = html; box.hidden = false; box._list = list;
 }
-function isSpecialtyHidden(clinic,specialty){return HIDDEN_SPECIALTIES.some(x=>norm(x.clinic_name)===norm(clinic)&&norm(x.specialty)===norm(specialty)&&x.is_hidden);}
-function allSpecs(c){return uniq([...(Array.isArray(c.specialties)?c.specialties:[]).filter(s=>!isSpecialtyHidden(c.clinic,s)).map(s=>effectiveSpecialty(c.clinic,s)),...extrasFor(c.clinic).map(x=>x.specialty)]);}
-function renderCard(c,i){
- // Прибираємо повтори адрес у межах однієї клініки.
- const uniqueLocations=[...new Map(c.shownLocations.map(l=>{
-  const key=[norm(l.address),norm(l.city),norm(l.level)].join("|");
-  return [key,l];
- })).values()];
- const locHtml=uniqueLocations.map(l=>`<div class="loc"><p class="address">${esc(l.address||l.city||"Адресу не вказано")}${l.city?`<small>${esc(l.city)}</small>`:""}</p>${l.level?`<span class="level-badge">Рівень клініки: ${esc(l.level)}</span>`:""}</div>`).join("");
- const base=uniq(Array.isArray(c.specialties)?c.specialties:[]).filter(s=>!isSpecialtyHidden(c.clinic,s)),extra=extrasFor(c.clinic),panelId=`specialties-${i}`;
- const correctedFor=s=>CORRECTIONS.find(x=>norm(x.clinic_name)===norm(c.clinic)&&norm(x.original_specialty)===norm(s)&&x.status==="approved");
- const tags=base.map(s=>{const corr=correctedFor(s);return `<div class="specialty-row"><div class="specialty-original">${esc(s)}</div><div class="specialty-corrected">${corr?`<span class="corrected-tag">${esc(corr.corrected_specialty)}</span>`:'<span class="muted">—</span>'}</div><div class="specialty-actions"><button type="button" class="text-action" data-propose-correction data-clinic="${esc(c.clinic)}" data-original-specialty="${esc(s)}">Запропонувати виправлення</button>${PROFILE?.is_admin?`<button type="button" class="delete-base-specialty" data-delete-base-specialty data-clinic="${esc(c.clinic)}" data-specialty="${esc(s)}">Видалити</button>`:""}</div></div>`;}).join("");
- const primary=c.shownLocations[0],link=`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([c.clinic,primary?.address,primary?.city].filter(Boolean).join(", "))}`;
- return `<article class="card"><div class="clinic-card-head"><h3>${esc(c.clinic)} <span class="clinic-count">(${base.length+extra.length} спеціальностей)</span></h3><div class="clinic-head-actions"><button class="specialists-toggle" type="button" data-toggle-specialties data-clinic="${esc(c.clinic)}" aria-controls="${panelId}" aria-expanded="false">Спеціалісти</button>${PROFILE?.is_admin?`<button class="clinic-delete-admin" type="button" data-admin-delete-clinic="${esc(c.clinic)}">Видалити</button>`:""}</div></div>${locHtml}<div class="clinic-specialties" id="${panelId}" hidden><div class="specialty-table"><div class="specialty-table-head"><strong>Спеціальність</strong><strong>Скорегована спеціальність</strong><span></span></div>${tags}</div><div class="tags extra-tags">${extra.length?extra.map(x=>`<span class="tag ${x.is_admin?"admin-tag":"user-tag"}" title="Додав: ${esc(x.added_by_surname||"невідомо")}">${esc(x.specialty)} <small>${x.is_admin?"адмін":"додано"} · ${esc(x.added_by_surname||"невідомо")}</small>${PROFILE?.is_admin?` <button class="delete-specialty" type="button" data-delete-specialty data-id="${x.id}" title="Видалити">×</button>`:""}</span>`).join(""):'<span class="muted">Доданих спеціальностей поки немає.</span>'}</div><div class="add-specialty"><input id="new-${i}" maxlength="120" placeholder="Нова спеціальність / послуга"><button type="button" class="add-btn" data-add-specialty data-clinic="${esc(c.clinic)}" data-input="new-${i}">+ Додати спеціальність</button></div></div><div class="links"><a class="google" href="${link}" target="_blank" rel="noopener">Показати адресу в Google Maps ↗</a></div></article>`;
+function pick(s) {
+  if (s.type === "spec") state.specs.push(s.k); else state.clinics.push(s.k);
+  $("q").value = ""; state.text = ""; $("suggest").hidden = true;
+  apply();
 }
-async function addSpecialty(clinic,inputId,preservedSpecialty=""){
- if(!PROFILE||!SESSION){openAuth(clinic,inputId);return;}
- const input=inputId?$(inputId):null,specialty=String(preservedSpecialty||input?.value||"").trim();
- if(!specialty){setStatus("Введи назву спеціальності.",true);input?.focus();return;}
- if(specialty.length>120){setStatus("Максимальна довжина — 120 символів.",true);return;}
- const clinicData=DB.find(c=>norm(c.clinic)===norm(clinic))||{clinic,specialties:[]};
- if(allSpecs(clinicData).some(s=>norm(s)===norm(specialty))){setStatus("Така спеціальність уже є в цій клініці.",true);return;}
- try{
-  const rows=await api(`/rest/v1/${TABLE}`,{method:"POST",headers:{"Content-Type":"application/json",Prefer:"return=representation"},body:JSON.stringify({clinic_name:clinic,specialty,added_by_surname:PROFILE.surname,is_admin:!!PROFILE.is_admin,user_id:SESSION.user.id})});
-  EXTRA.unshift(...(rows||[]));if(input)input.value="";setStatus(`«${specialty}» додано до ${clinic}. Автор: ${PROFILE.surname}.`);refreshDatalist();run();
-  const toggle=[...$("results").querySelectorAll("[data-toggle-specialties]")].find(el=>norm(el.dataset.clinic)===norm(clinic));
-  if(toggle){const panel=$(toggle.getAttribute("aria-controls"));if(panel){panel.hidden=false;toggle.setAttribute("aria-expanded","true");}}
- }catch(e){setStatus(`Не вдалося зберегти: ${e.message}`,true);}
+function renderChips() {
+  const chips = [
+    ...state.specs.map(k => `<button type="button" class="chip spec" data-rm-spec="${esc(k)}">${esc(DB.specs.get(k) || k)}<b>×</b></button>`),
+    ...state.clinics.map(id => `<button type="button" class="chip clinic" data-rm-clinic="${id}">${esc(DB.clinics.get(id)?.name)}<b>×</b></button>`),
+  ];
+  $("chips").innerHTML = chips.join(""); $("chips").hidden = !chips.length;
 }
-async function deleteBaseSpecialty(clinic,specialty){
- if(!PROFILE?.is_admin)return;
- if(!confirm(`Приховати спеціальність «${specialty}» у клініці «${clinic}»?`))return;
- try{
-  await api(`/rest/v1/${SPECIALTY_VISIBILITY_TABLE}?on_conflict=clinic_name,specialty`,{method:"POST",headers:{"Content-Type":"application/json",Prefer:"resolution=merge-duplicates,return=minimal"},body:JSON.stringify({clinic_name:clinic,specialty,is_hidden:true,updated_by:PROFILE.surname,user_id:SESSION.user.id})});
-  HIDDEN_SPECIALTIES=HIDDEN_SPECIALTIES.filter(x=>!(norm(x.clinic_name)===norm(clinic)&&norm(x.specialty)===norm(specialty)));
-  HIDDEN_SPECIALTIES.push({clinic_name:clinic,specialty,is_hidden:true});
-  setStatus(`Спеціальність «${specialty}» приховано у клініці «${clinic}».`);run();
- }catch(e){setStatus(`Не вдалося видалити спеціальність: ${e.message}`,true);}
+
+// ---------- місто / район / типи ----------
+function cityOptions(items) {
+  const counts = new Map();
+  items.forEach(l => { if (l.city) counts.set(l.cityKey, { name: l.city, n: (counts.get(l.cityKey)?.n || 0) + 1 }); });
+  const top = [...counts.entries()].sort((a, b) => b[1].n - a[1].n);
+  const opt = ([k, v]) => `<option value="${esc(k)}">${esc(v.name)} (${v.n})</option>`;
+  return `<option value="">Усі міста</option><optgroup label="Найбільші">${top.slice(0, 12).map(opt).join("")}</optgroup><optgroup label="Усі за абеткою">${top.slice(12).sort((a, b) => byUk(a[1].name, b[1].name)).map(opt).join("")}</optgroup>`;
 }
-async function deleteSpecialty(id){
- if(!PROFILE?.is_admin)return;if(!confirm("Видалити цю додану спеціальність? Дію не можна скасувати."))return;
- try{await api(`/rest/v1/${TABLE}?id=eq.${id}`,{method:"DELETE"});EXTRA=EXTRA.filter(x=>x.id!==id);setStatus("Спеціальність видалено.");refreshDatalist();run();if(!$("addedPanel").hidden)showAdded();}
- catch(e){setStatus(`Не вдалося видалити: ${e.message}`,true);}
+function fillCities() { $("city").innerHTML = cityOptions(DB.locs.filter(l => !l.clinic.hidden)); $("city").value = state.city; }
+function fillDistricts() {
+  const sel = $("district");
+  if (!state.city) { sel.innerHTML = `<option value="">Спершу оберіть місто</option>`; sel.disabled = true; return; }
+  const counts = new Map();
+  DB.locs.forEach(l => { if (l.cityKey === state.city && l.district && !l.clinic.hidden) counts.set(l.district, (counts.get(l.district) || 0) + 1); });
+  if (!counts.size) { sel.innerHTML = `<option value="">Без поділу на райони</option>`; sel.disabled = true; return; }
+  sel.disabled = false;
+  sel.innerHTML = `<option value="">Усі райони</option>` + [...counts.entries()].sort((a, b) => byUk(a[0], b[0])).map(([d, n]) => `<option value="${esc(d)}">${esc(d.replace(/ район$/, ""))} (${n})</option>`).join("");
+  sel.value = state.district;
 }
-function refreshDatalist(){}
-function showAdded(){
- $("addedPanel").hidden=false;const rows=[...EXTRA].sort((a,b)=>a.clinic_name.localeCompare(b.clinic_name,"uk")||a.specialty.localeCompare(b.specialty,"uk"));
- $("addedSummary").textContent=`Усього додано: ${rows.length}`;
- $("addedList").innerHTML=rows.length?rows.map(x=>`<div class="added-row"><div><strong>${esc(x.clinic_name)}</strong><div class="muted">${esc(x.specialty)}</div><div class="muted">Додав: ${esc(x.added_by_surname||"невідомо")}</div></div><span class="tag ${x.is_admin?"admin-tag":"user-tag"}">${x.is_admin?"Адміністратор":"Користувач"}${PROFILE?.is_admin?` <button class="delete-specialty" type="button" data-delete-specialty data-id="${x.id}">×</button>`:""}</span></div>`).join(""):'<p class="muted">Поки немає доданих спеціальностей.</p>';
+function renderCats() {
+  $("cats").innerHTML = CATS.map(c => `<button type="button" class="cat ${state.cats.has(c.key) ? "on" : ""}" data-cat="${esc(c.key)}" style="--c:${c.color}"><i></i>${esc(c.label)}</button>`).join("");
 }
-async function start(){
- try{const d=await fetch("data.json").then(r=>{if(!r.ok)throw Error("Не вдалося завантажити data.json");return r.json();});DB=d;
-  const restored=await restoreSession();if(!restored&&!SESSION)await anonymousSignIn();
-  await loadExtra();init();refreshDatalist();renderAdminWorkspace();}
- catch(e){setStatus(`Помилка запуску: ${e.message}`,true);console.error(e);}
+
+// ---------- посилання ----------
+function syncHash() {
+  const p = new URLSearchParams();
+  if (state.tab === "rare") { p.set("tab", "rare"); rareHash(p); }
+  else {
+    state.specs.forEach(s => p.append("s", DB.specs.get(s) || s));
+    state.clinics.forEach(id => p.append("c", id));
+    if (state.city) p.set("city", state.city);
+    if (state.district) p.set("d", state.district);
+    state.cats.forEach(c => p.append("t", c));
+  }
+  if (openClinicId) p.set("open", openClinicId);
+  const h = p.toString();
+  history.replaceState(null, "", h ? "#" + h : location.pathname);
 }
-start();
+function readHash() {
+  const p = new URLSearchParams(location.hash.slice(1));
+  state.specs = p.getAll("s").map(specKey).filter(k => DB.specs.has(k));
+  state.clinics = p.getAll("c").map(Number).filter(id => DB.clinics.has(id));
+  state.city = p.get("city") || ""; state.district = p.get("d") || "";
+  state.cats = new Set(p.getAll("t").filter(k => CAT[k]));
+  return p;
+}
+
+// ---------- вкладки ----------
+function setTab(tab) {
+  state.tab = tab; closeClinic(false);
+  document.querySelectorAll(".tab").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
+  $("viewClinics").hidden = tab !== "clinics"; $("viewRare").hidden = tab !== "rare";
+  renderLegend();
+  if (tab === "clinics") { rareLayerOff(); if (!map.hasLayer(cluster)) map.addLayer(cluster); apply({ fit: false }); }
+  else { map.removeLayer(cluster); rareShow(); }
+  syncHash();
+}
+
+// ---------- картка клініки ----------
+function clinicDetailHtml(c, focusLocId) {
+  const signed = !!PROFILE, admin = isAdmin();
+  const pendingFor = s => DB.corrections.find(x => x.status === "pending" && norm(x.clinic_name) === c.key && norm(x.original_specialty) === norm(s));
+  const label = b => DB.specs.get(b.key) || cap(b.corrected || b.orig);
+  const seen = new Set(c.extras.map(x => x.key));
+  const baseRows = c.base.filter(b => admin || !b.hidden).sort((a, b) => byUk(label(a), label(b))).filter(b => admin || b.hidden || !seen.has(b.key) && seen.add(b.key)).map(b => {
+    const p = pendingFor(b.orig);
+    return `<li class="${b.hidden ? "is-hidden" : ""} ${state.specs.includes(b.key) ? "is-hit" : ""}">
+      <span class="sp">${esc(label(b))}${norm(label(b)) !== norm(b.orig) ? `<small>у базі: ${esc(b.orig)}</small>` : ""}${b.hidden ? `<small>приховано</small>` : ""}${p ? (p.corrected_specialty === DEL_MARK ? `<small class="req">запит на видалення</small>` : `<small>пропозиція: ${esc(p.corrected_specialty)}</small>`) : ""}</span>
+      <span class="acts">
+        ${!b.hidden ? `<button type="button" title="Запропонувати виправлення назви" data-correct="${esc(b.orig)}">✎</button>` : ""}
+        ${!b.hidden && !admin && !p ? `<button type="button" title="Запросити видалення спеціальності" data-request-spec-del="${esc(b.orig)}">🗑</button>` : ""}
+        ${admin ? (b.hidden ? `<button type="button" title="Повернути" data-unhide-spec="${esc(b.orig)}">↺</button>` : `<button type="button" title="Приховати спеціальність" data-hide-spec="${esc(b.orig)}">×</button>`) : ""}
+      </span>
+    </li>`;
+  }).join("");
+  const extraRows = c.extras.map(x => `
+    <li class="extra ${state.specs.includes(x.key) ? "is-hit" : ""}"><span class="sp">${esc(DB.specs.get(x.key) || cap(x.specialty))}<small>${x.is_admin ? "адмін" : "додано"} · ${esc(x.added_by_surname || "невідомо")}</small></span>
+      <span class="acts">${admin ? `<button type="button" title="Видалити" data-del-extra="${x.id}">×</button>` : pendingFor(x.specialty) ? "" : `<button type="button" title="Запросити видалення спеціальності" data-request-spec-del="${esc(x.specialty)}">🗑</button>`}</span></li>`).join("");
+  const rare = rareForClinic(c);
+  const rank = l => l.id === focusLocId ? 0 : (state.city && l.cityKey === state.city ? (state.district && l.district === state.district ? 1 : 2) : 3);
+  const sortedLocs = [...c.locs].sort((a, b) => rank(a) - rank(b));
+  const locsHead = sortedLocs.slice(0, 4), locsTail = sortedLocs.slice(4);
+  const addrBtn = l => `
+      <button type="button" class="addr-item ${l.id === focusLocId ? "on" : ""}" data-focus="${l.id}">
+        <span>${esc(l.address)}</span>
+        <small>${esc(l.city)}${l.district ? " · " + esc(l.district) : ""}${l.level ? " · рівень " + esc(l.level) : ""}</small>
+        <span class="dots">${(l.categories || []).map(k => `<i title="${esc((CAT[k] || {}).label || k)}" style="background:${(CAT[k] || {}).color || "#475569"}"></i>`).join("")}</span>
+      </button>`;
+  return `
+    <div class="detail-head">
+      <button type="button" class="back" data-back>← Назад до списку</button>
+      ${c.hidden ? `<span class="badge red">Прихована</span>` : ""}
+    </div>
+    <h2 class="detail-title">${esc(c.name)}</h2>
+    <p class="muted">${levelText(c.locs) ? `<b class="lvl">${levelText(c.locs)}</b> · ` : ""}${c.specs.size} ${plural(c.specs.size, "спеціальність", "спеціальності", "спеціальностей")} · ${c.locs.length} ${plural(c.locs.length, "адреса", "адреси", "адрес")}</p>
+    <div class="addr-list">${locsHead.map(addrBtn).join("")}</div>
+    ${locsTail.length ? `<details class="addr-more"><summary>Показати ще ${locsTail.length} ${plural(locsTail.length, "адресу", "адреси", "адрес")}</summary><div class="addr-list">${locsTail.map(addrBtn).join("")}</div></details>` : ""}
+    ${admin ? `<button type="button" class="btn sm" data-add-address>+ Додати адресу</button>` : ""}
+
+    <h3 class="sec">Спеціальності та послуги</h3>
+    <form class="add-spec" data-add-spec-form>
+      <div class="combo-wrap"><input name="spec" maxlength="120" placeholder="${signed ? "Почніть вводити спеціальність…" : "Увійдіть, щоб додати спеціальність"}" autocomplete="off"></div>
+      <button class="btn primary sm" type="submit">Додати</button>
+    </form>
+    <ul class="spec-list">${extraRows}${baseRows || (extraRows ? "" : `<li class="muted">Спеціальностей поки немає.</li>`)}</ul>
+
+    ${rare.length ? `<h3 class="sec">★ Рідкісні послуги тут</h3><div class="rare-mini">${rare.map(r => rareCardHtml(r, true)).join("")}</div>` : ""}
+
+    <div class="danger-zone">
+      ${admin ? (c.hidden ? `<button type="button" class="btn sm" data-unhide-clinic>Повернути клініку</button>` : `<button type="button" class="btn sm danger" data-hide-clinic>Приховати клініку</button>`)
+        : `<button type="button" class="btn sm ghost" data-request-delete>Повідомити: клініка не працює</button>`}
+    </div>`;
+}
+function openClinic(id, focusLocId = null) {
+  const c = DB.clinics.get(id); if (!c) return;
+  openClinicId = id;
+  $("viewClinics").hidden = true; $("viewRare").hidden = true;
+  const v = $("viewClinic"); v.hidden = false; v.innerHTML = clinicDetailHtml(c, focusLocId); v.scrollTop = 0;
+  bindSpecCombo(c, v.querySelector("[data-add-spec-form]"));
+  if (innerWidth < 860) document.body.classList.add("show-panel");
+  syncHash();
+}
+function bindSpecCombo(c, form) {
+  if (!form) return;
+  const input = form.elements.spec;
+  combo(input, {
+    items: q => {
+      const t = norm(q);
+      return [...DB.specs.entries()].filter(([k]) => !c.specs.has(k) && (!t || k.includes(t)))
+        .map(([k, label]) => ({ label, value: label, n: countSpec(k), s: t && k.startsWith(t) ? 0 : 1 }))
+        .sort((x, y) => x.s - y.s || y.n - x.n || byUk(x.label, y.label))
+        .map(x => ({ ...x, sub: `${x.n} ${plural(x.n, "клініка", "клініки", "клінік")} на карті` }));
+    },
+    allowCustom: q => `+ Додати нову спеціальність «${q}»`,
+    empty: "Усі відомі спеціальності вже є — введіть свою назву",
+    onPick: x => { input.value = x.value; addSpecialty(c, x.value.trim()).then(ok => { if (ok) input.value = ""; }); },
+  });
+}
+function refreshClinic() { if (openClinicId) { const v = $("viewClinic"), top = v.scrollTop; openClinic(openClinicId); v.scrollTop = top; } }
+function closeClinic(sync = true) {
+  if (!openClinicId) return;
+  openClinicId = null; $("viewClinic").hidden = true;
+  $("viewClinics").hidden = state.tab !== "clinics"; $("viewRare").hidden = state.tab !== "rare";
+  if (sync) syncHash();
+}
+
+// після будь-якої зміни даних
+async function reloadEverything(msg) {
+  try {
+    await loadAll(); specCount.clear(); rareIndex();
+    fillCities(); fillDistricts(); fillSpecNames(); renderUser();
+    if (state.tab === "clinics") apply({ fit: false }); else rareShow(false);
+    refreshClinic(); if (!$("adminModal").hidden) renderAdmin();
+    if (msg) setStatus(msg);
+  } catch (e) { setStatus("Не вдалося оновити дані: " + e.message, true); }
+}
+function fillSpecNames() {
+  let dl = $("specNames"); if (!dl) { dl = document.createElement("datalist"); dl.id = "specNames"; document.body.appendChild(dl); }
+  dl.innerHTML = [...DB.specs.values()].sort(byUk).map(s => `<option value="${esc(s)}">`).join("");
+}
+
+// ---------- події ----------
+function bind() {
+  const q = $("q"); let timer;
+  q.addEventListener("input", () => {
+    renderSuggest(); clearTimeout(timer);
+    timer = setTimeout(() => { state.text = norm(q.value).length >= 2 ? norm(q.value) : ""; apply({ fit: !!state.text }); }, 250);
+  });
+  q.addEventListener("focus", renderSuggest);
+  q.addEventListener("keydown", e => {
+    const box = $("suggest"), btns = [...box.querySelectorAll(".sg")];
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if (box.hidden || !btns.length) return; e.preventDefault();
+      active = (active + (e.key === "ArrowDown" ? 1 : -1) + btns.length) % btns.length;
+      btns.forEach((b, i) => b.classList.toggle("active", i === active)); btns[active].scrollIntoView({ block: "nearest" });
+    } else if (e.key === "Enter") { if (!box.hidden && box._list?.length) { e.preventDefault(); pick(box._list[Math.max(active, 0)]); } }
+    else if (e.key === "Escape") box.hidden = true;
+    else if (e.key === "Backspace" && !q.value) {
+      if (state.clinics.length) state.clinics.pop(); else if (state.specs.length) state.specs.pop(); else return;
+      apply();
+    }
+  });
+  $("suggest").addEventListener("mousedown", e => e.preventDefault());
+  $("suggest").addEventListener("click", e => { const b = e.target.closest(".sg"); if (b) pick($("suggest")._list[+b.dataset.i]); });
+  document.addEventListener("click", e => { if (!e.target.closest(".search-box")) $("suggest").hidden = true; });
+
+  $("chips").addEventListener("click", e => {
+    const s = e.target.closest("[data-rm-spec]"), c = e.target.closest("[data-rm-clinic]");
+    if (s) state.specs = state.specs.filter(k => k !== s.dataset.rmSpec);
+    if (c) state.clinics = state.clinics.filter(id => id !== +c.dataset.rmClinic);
+    if (s || c) apply();
+  });
+  $("city").addEventListener("change", e => { state.city = e.target.value; state.district = ""; fillDistricts(); apply(); });
+  $("district").addEventListener("change", e => { state.district = e.target.value; apply(); });
+  $("cats").addEventListener("click", e => {
+    const b = e.target.closest("[data-cat]"); if (!b) return;
+    const k = b.dataset.cat; state.cats.has(k) ? state.cats.delete(k) : state.cats.add(k);
+    renderCats(); apply();
+  });
+  $("reset").addEventListener("click", () => {
+    Object.assign(state, { specs: [], clinics: [], text: "", city: "", district: "", cats: new Set() });
+    $("q").value = ""; $("city").value = ""; fillDistricts(); renderCats(); apply();
+  });
+  $("list").addEventListener("click", e => {
+    if (e.target.closest("[data-more]")) { listLimit += 300; renderList(lastResult); return; }
+    const it = e.target.closest("[data-focus]"); if (it) focusLoc(+it.dataset.focus);
+  });
+  document.querySelectorAll(".tab").forEach(b => b.addEventListener("click", () => setTab(b.dataset.tab)));
+  $("map").addEventListener("click", e => {
+    const o = e.target.closest("[data-open-clinic]"); if (!o) return;
+    map.closePopup(); openClinic(+o.dataset.openClinic, +o.dataset.loc || null);
+  });
+  $("viewClinic").addEventListener("click", onDetailClick);
+  $("viewClinic").addEventListener("submit", onDetailSubmit);
+  $("togglePanel").addEventListener("click", () => document.body.classList.toggle("show-panel"));
+}
+function onDetailClick(e) {
+  const c = DB.clinics.get(openClinicId); if (!c) return;
+  const t = e.target.closest("button"); if (!t) return;
+  const d = t.dataset;
+  if ("back" in d) return closeClinic();
+  if (d.focus) {
+    const loc = DB.locs.find(l => l.id === +d.focus); if (!loc) return;
+    if (innerWidth < 860) document.body.classList.remove("show-panel");
+    map.flyTo([loc.lat, loc.lng], 16, { duration: 0.6 });
+    L.popup({ maxWidth: 320, minWidth: 260 }).setLatLng([loc.lat, loc.lng]).setContent(popupHtml(loc)).openOn(map);
+    return;
+  }
+  if (d.correct) return proposeCorrection(c, d.correct);
+  if (d.requestSpecDel) return requestSpecDeletion(c, d.requestSpecDel);
+  if (d.hideSpec) return setSpecHidden(c, d.hideSpec, true);
+  if (d.unhideSpec) return setSpecHidden(c, d.unhideSpec, false);
+  if (d.delExtra) return deleteExtra(+d.delExtra);
+  if ("hideClinic" in d) return setClinicHidden(c, true);
+  if ("unhideClinic" in d) return setClinicHidden(c, false);
+  if ("requestDelete" in d) return requestDeletion(c);
+  if ("addAddress" in d) return openClinicForm(c);
+  if (d.rareEdit) return openRareForm(RARE.find(r => r.id === d.rareEdit));
+  if (d.rareDel) return deleteRare(d.rareDel);
+  if (d.rareMap) return;
+}
+function onDetailSubmit(e) {
+  if (!e.target.matches("[data-add-spec-form]")) return;
+  e.preventDefault();
+  const c = DB.clinics.get(openClinicId), input = e.target.elements.spec;
+  addSpecialty(c, input.value.trim()).then(ok => { if (ok) input.value = ""; });
+}
+
+(async function start() {
+  initMap(); bindAuth(); bindAdmin(); bindRare();
+  setStatus("Завантажую базу…");
+  try {
+    await ensureSession();
+    await loadAll();
+    renderUser();
+    const p = readHash();
+    fillCities(); fillDistricts(); renderCats(); fillSpecNames(); bind();
+    if (p.get("tab") === "rare") { rareReadHash(p); setTab("rare"); }
+    else apply({ fit: !!(state.city || state.specs.length || state.clinics.length) });
+    if (p.get("open")) openClinic(+p.get("open"));
+    setStatus("");
+    await loadRare();
+    if (state.tab === "rare") rareShow(); else renderList(lastResult);
+    refreshClinic();
+  } catch (e) {
+    console.error(e); setStatus("Не вдалося завантажити дані: " + e.message, true);
+  }
+})();

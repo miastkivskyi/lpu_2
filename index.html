@@ -1,81 +1,179 @@
 <!doctype html>
-<html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Карта ЛПУ 2.0 — пошук клінік</title><link rel="stylesheet" href="styles.css">
-<style>
-/* Помітна кнопка переходу до каталогу рідкісних послуг */
-.top-actions a.toplink[href="rare-services.html"] {
-  color: #ffffff !important;
-  font-size: 17px;
-  font-weight: 800;
-  letter-spacing: .01em;
-  background: linear-gradient(135deg, #1976c9, #0d5da8);
-  border: 1px solid rgba(255,255,255,.9);
-  border-radius: 11px;
-  padding: 12px 18px;
-  min-height: 46px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  text-decoration: none;
-  box-shadow: 0 3px 12px rgba(0, 0, 0, .22);
-  transition: background .18s ease, transform .18s ease, box-shadow .18s ease;
-}
-.top-actions a.toplink[href="rare-services.html"]:hover {
-  color: #ffffff !important;
-  background: linear-gradient(135deg, #258be0, #126fc1);
-  transform: translateY(-1px);
-  box-shadow: 0 5px 16px rgba(0, 0, 0, .28);
-}
-.top-actions a.toplink[href="rare-services.html"]:focus-visible {
-  outline: 3px solid #ffffff;
-  outline-offset: 3px;
-}
-@media (max-width: 560px) {
-  .top-actions a.toplink[href="rare-services.html"] {
-    font-size: 16px;
-    padding: 10px 13px;
-    min-height: 42px;
-  }
-}
-</style><style>
-.brand-symbol{display:block;width:48px;height:48px;flex:0 0 48px;filter:drop-shadow(0 4px 7px rgba(22,79,125,.16))}
-.brand{gap:12px;align-items:center}
-.brand h1{letter-spacing:-.025em}
-.user-meta .role-pill{display:none!important}
-.user-meta{justify-content:center}
-.user-meta strong{font-size:14px;font-weight:750;color:inherit}
-@media(max-width:560px){.brand-symbol{width:42px;height:42px;flex-basis:42px}}
-</style>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Карта ЛПУ 3.0 — клініки та рідкісні послуги</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header class="top"><div class="brand"><svg class="brand-symbol" viewBox="0 0 64 64" role="img" aria-label="Логотип Карта ЛПУ">
- <defs>
-  <linearGradient id="lpuLogoGrad" x1="8" y1="5" x2="56" y2="60" gradientUnits="userSpaceOnUse">
-   <stop stop-color="#4DA7E8"/><stop offset="1" stop-color="#14558F"/>
-  </linearGradient>
- </defs>
- <rect x="2" y="2" width="60" height="60" rx="19" fill="url(#lpuLogoGrad)"/>
- <path d="M32 10.5c-10.3 0-18.6 8.1-18.6 18.1 0 13.3 18.6 26.1 18.6 26.1s18.6-12.8 18.6-26.1C50.6 18.6 42.3 10.5 32 10.5Z" fill="none" stroke="#fff" stroke-width="2.7"/>
- <path d="M28 19.5h8v7.8h7.8v8H36v7.8h-8v-7.8h-7.8v-8H28z" fill="#fff"/>
- <circle cx="32" cy="29.2" r="2.1" fill="#1A639F"/>
-</svg><div><h1>Карта ЛПУ 2.0</h1><p>Пошук клінік за містом і спеціальністю</p></div></div><div class="top-actions"><a class="toplink" href="rare-services.html">Рідкісні послуги</a>
-<button id="loginOpen" class="login-open-btn" type="button">Увійти</button>
-<div id="userSignedIn" class="user-signed" hidden><span class="user-avatar">К</span><div class="user-meta"><strong id="userIdentity"></strong></div><button id="logout" class="logout-btn" type="button">Вийти</button></div>
+<div class="app">
+  <aside class="panel" id="panel">
+    <header class="brand">
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 32 32"><path d="M16 3C10.5 3 6 7.3 6 12.7 6 20 16 29 16 29s10-9 10-16.3C26 7.3 21.5 3 16 3Z" fill="currentColor"/><path d="M14.2 8.5h3.6v3.3h3.3v3.6h-3.3v3.3h-3.6v-3.3h-3.3v-3.6h3.3z" fill="#fff"/></svg>
+      </div>
+      <div class="brand-text"><h1>Карта ЛПУ</h1><p id="who">Клініки, спеціалісти та обстеження</p></div>
+      <button id="adminBtn" class="pill-btn admin" type="button" hidden>Адмін <b id="adminCount">0</b></button>
+      <button id="loginBtn" class="pill-btn" type="button">Увійти</button>
+      <button id="logoutBtn" class="pill-btn ghost" type="button" hidden>Вийти</button>
+    </header>
 
-<a class="toplink" href="https://www.google.com/maps/d/u/1/view?mid=1K7NXAhGSko0ppMx1Adt0ZRHnEi_jNCM&amp;usp=sharing" target="_blank" rel="noopener">Відкрити карту ↗</a></div></header>
-<main class="wrap">
-<section class="intro intro-with-image"><div class="intro-copy"><span class="eyebrow">Єдина база медичних закладів</span><h2>Знайдіть клініку за містом або спеціальністю</h2><p>Оберіть місто, щоб побачити всі клініки та їхні рівні. Додайте спеціальність, щоб залишити лише відповідні заклади. Натисніть на клініку, щоб переглянути спеціальності та додати нові.</p></div><img class="intro-illustration" src="medical-map-banner.png" alt="Медична мережа клінік на карті України"></section>
-<section id="adminWorkspace" class="admin-workspace" hidden><div class="admin-workspace-head"><div><span class="eyebrow">Адміністрування</span><h2>Керування базою</h2></div><button id="addClinicOpen" class="add-btn" type="button">+ Додати клініку</button></div><div class="admin-tabs"><button id="showDeletionRequests" class="secondary" type="button">Заявки на видалення <span id="deletionCount" class="count-pill">0</span></button><button id="showCorrectionRequests" class="secondary" type="button">Коригування спеціальностей <span id="correctionCount" class="count-pill">0</span></button><button id="showChangeArchive" class="secondary" type="button">Архів змін</button></div><div id="adminQueue" class="admin-queue" hidden></div><div id="changeArchive" class="change-archive" hidden><div class="archive-toolbar"><strong>Історія змін бази</strong><input id="archiveSearch" type="search" placeholder="Пошук за клінікою, спеціальністю або автором…"><select id="archiveType"><option value="">Усі типи змін</option><option value="lpu_clinics">Клініки</option><option value="clinic_extra_specialties">Додані спеціальності</option><option value="specialty_corrections">Коригування спеціальностей</option><option value="clinic_visibility">Видалення / приховування клінік</option><option value="clinic_deletion_requests">Заявки на видалення</option></select></div><div id="archiveRows"></div></div></section>
-<section class="search-panel">
-<div class="field"><label for="specialty">Спеціальність / послуга</label><input id="specialty" type="search" autocomplete="off" spellcheck="false" placeholder="Почніть вводити спеціальність…" aria-label="Пошук за спеціальністю"></div>
-<div class="field"><label for="city">Місто</label><input id="city" type="search" autocomplete="off" spellcheck="false" placeholder="Введіть назву" aria-label="Пошук за містом"></div>
-<div class="field"><label for="clinicSearch">Назва клініки</label><input id="clinicSearch" type="search" autocomplete="off" spellcheck="false" placeholder="Почніть вводити назву клініки…" aria-label="Пошук за назвою клініки"></div>
-<button id="clear" class="clear" type="button">Очистити</button><button id="showAdded" class="secondary" type="button">Показати додані спеціальності</button>
-</section>
-<section class="map-panel"><div class="panelhead"><h2>Карта ЛПУ 2.0</h2><a href="https://www.google.com/maps/d/u/1/view?mid=1K7NXAhGSko0ppMx1Adt0ZRHnEi_jNCM&amp;usp=sharing" target="_blank" rel="noopener">Відкрити окремо ↗</a></div><iframe id="mapFrame" title="Карта ЛПУ 2.0" src="https://www.google.com/maps/d/embed?mid=1K7NXAhGSko0ppMx1Adt0ZRHnEi_jNCM&amp;ehbc=2E312F" loading="lazy" allowfullscreen></iframe></section>
-<div id="addedPanel" class="added-panel" hidden><div class="added-head"><h2>Додані спеціальності</h2><button id="closeAdded" class="clear">Закрити</button></div><p id="addedSummary" class="muted"></p><div id="addedList"></div></div>
-<div class="resultbar" id="resultbar" hidden><div><h2>Результати пошуку</h2><p id="summary"></p></div></div><section id="results" class="results" hidden></section><div id="empty" class="empty" hidden>За цим запитом клінік не знайдено. Спробуйте іншу спеціальність або змініть фільтри.</div><div id="status" class="status-note" role="status"></div><div class="footnote">Додані користувачами спеціальності зберігаються у спільній базі та доступні всім відвідувачам.</div>
-</main><footer>Карта ЛПУ 2.0 · внутрішній інструмент пошуку</footer>
-<div id="clinicModal" class="auth-modal" hidden><div class="auth-backdrop" data-close-clinic></div><section class="auth-dialog" role="dialog" aria-modal="true" aria-labelledby="clinicModalTitle"><button class="auth-close" type="button" data-close-clinic aria-label="Закрити">×</button><div class="auth-mark">+</div><span class="auth-eyebrow">АДМІНІСТРУВАННЯ</span><h2 id="clinicModalTitle">Додати клініку</h2><p class="auth-description">Нова клініка буде збережена у спільній базі Supabase.</p><form id="clinicForm" class="auth-form"><label>Назва клініки<input id="clinicName" required maxlength="200" placeholder="Назва закладу"></label><label>Місто<input id="clinicCity" required maxlength="120" placeholder="Місто"></label><label>Адреса<input id="clinicAddress" required maxlength="300" placeholder="Вулиця, будинок"></label><label>Рівень клініки<input id="clinicLevel" maxlength="40" placeholder="Наприклад: 1"></label><label>Спеціальності через кому<textarea id="clinicSpecialties" rows="3" placeholder="Терапевт, Кардіолог, УЗД"></textarea></label><p id="clinicError" class="auth-error" role="alert"></p><button class="add-btn auth-submit" type="submit">Зберегти клініку</button></form></section></div>
-<div id="authModal" class="auth-modal" hidden><div class="auth-backdrop" data-close-auth></div><section class="auth-dialog" role="dialog" aria-modal="true" aria-labelledby="authTitle"><button class="auth-close" type="button" data-close-auth aria-label="Закрити">×</button><div class="auth-mark">+</div><span class="auth-eyebrow">КАРТА ЛПУ 2.0</span><h2 id="authTitle">Увійти для додавання</h2><p class="auth-description">Вкажіть прізвище. Пароль потрібен лише адміністратору.</p>
-<form id="authForm" class="auth-form"><label>Прізвище<input id="surname" required minlength="2" maxlength="80" autocomplete="family-name" placeholder="Ваше прізвище"></label><label>Пароль адміністратора <span>(необов’язково)</span><input id="adminPassword" type="password" autocomplete="current-password" placeholder="Залиште порожнім для звичайного входу"></label><p id="authError" class="auth-error" role="alert"></p><button class="add-btn auth-submit" type="submit">Увійти та продовжити</button></form></section></div>
-<script src="app.js"></script></body></html>
+    <nav class="tabs" role="tablist">
+      <button class="tab on" type="button" role="tab" data-tab="clinics">Клініки</button>
+      <button class="tab" type="button" role="tab" data-tab="rare">Рідкісні послуги</button>
+    </nav>
+
+    <section id="viewClinics" class="view">
+      <div class="search">
+        <div class="search-box">
+          <svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="q" type="search" autocomplete="off" spellcheck="false" placeholder="Спеціальність або назва клініки…" aria-label="Пошук спеціальності або клініки">
+          <div id="suggest" class="suggest" role="listbox" hidden></div>
+        </div>
+        <div id="chips" class="chips" hidden></div>
+        <div class="row">
+          <label class="select"><span>Місто</span><select id="city"><option value="">Усі міста</option></select></label>
+          <label class="select"><span>Район</span><select id="district" disabled><option value="">Спершу оберіть місто</option></select></label>
+        </div>
+        <div class="cats" id="cats" role="group" aria-label="Тип закладу"></div>
+      </div>
+      <div class="results-head">
+        <div><strong id="count">…</strong> <span id="countLabel">закладів</span></div>
+        <button id="reset" class="link-btn" type="button">Скинути</button>
+      </div>
+      <div id="list" class="list" aria-live="polite"></div>
+    </section>
+
+    <section id="viewRare" class="view" hidden>
+      <div class="search">
+        <div class="search-box">
+          <svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="rq" type="search" autocomplete="off" spellcheck="false" placeholder="Генетик, ЕНМГ, МРТ серця, клініка…" aria-label="Пошук рідкісної послуги">
+        </div>
+        <div class="row">
+          <label class="select"><span>Місто</span><select id="rcity"><option value="">Усі міста</option></select></label>
+          <label class="select"><span>Показати</span><select id="rmode"><option value="">Усі записи</option><option value="map">Лише з точкою на карті</option></select></label>
+        </div>
+        <div class="cats" id="rcats" role="group" aria-label="Категорія"></div>
+      </div>
+      <div class="results-head">
+        <div><strong id="rcount">…</strong> <span id="rcountLabel">записів</span></div>
+        <button id="rsuggest" class="link-btn" type="button">+ Запропонувати</button>
+      </div>
+      <div id="rlist" class="list"></div>
+    </section>
+
+    <section id="viewClinic" class="view detail" hidden></section>
+
+    <div id="status" class="status" role="status"></div>
+  </aside>
+
+  <main class="map-wrap">
+    <div id="map" aria-label="Карта"></div>
+    <button id="togglePanel" class="toggle-panel" type="button">Список</button>
+    <div class="pick-hint" id="pickHint" hidden>Клацніть на карті, щоб поставити точку адреси <button type="button" id="pickCancel">Скасувати</button></div>
+    <div class="legend" id="legend"></div>
+  </main>
+</div>
+
+<div id="authModal" class="modal" hidden>
+  <div class="modal-bg" data-close></div>
+  <form id="authForm" class="modal-card narrow">
+    <button class="x" type="button" data-close aria-label="Закрити">×</button>
+    <h2>Вхід</h2>
+    <p class="muted">Вкажіть прізвище, щоб додавати спеціальності та пропонувати зміни. Пароль потрібен лише адміністратору.</p>
+    <label class="fld">Прізвище<input id="surname" required minlength="2" maxlength="80" autocomplete="family-name"></label>
+    <label class="fld">Пароль адміністратора <small>(необов’язково)</small><input id="adminPassword" type="password" autocomplete="current-password"></label>
+    <p id="authError" class="err" role="alert"></p>
+    <button class="btn primary" type="submit">Увійти</button>
+  </form>
+</div>
+
+<div id="adminModal" class="modal" hidden>
+  <div class="modal-bg" data-close></div>
+  <div class="modal-card wide">
+    <button class="x" type="button" data-close aria-label="Закрити">×</button>
+    <div class="modal-head"><h2>Адміністрування</h2><button id="addClinicBtn" class="btn primary sm" type="button">+ Додати клініку</button></div>
+    <nav class="subtabs" id="adminTabs">
+      <button type="button" class="on" data-a="corrections">Коригування <b id="cntCorr">0</b></button>
+      <button type="button" data-a="deletions">Видалення клінік <b id="cntDel">0</b></button>
+      <button type="button" data-a="rare">Рідкісні на модерації <b id="cntRare">0</b></button>
+      <button type="button" data-a="extras">Додані спеціальності <b id="cntExtra">0</b></button>
+      <button type="button" data-a="hidden">Приховані</button>
+      <button type="button" data-a="archive">Архів змін</button>
+    </nav>
+    <div id="adminBody" class="admin-body"></div>
+  </div>
+</div>
+
+<div id="clinicModal" class="modal" hidden>
+  <div class="modal-bg" data-close></div>
+  <form id="clinicForm" class="modal-card">
+    <button class="x" type="button" data-close aria-label="Закрити">×</button>
+    <h2 id="clinicFormTitle">Нова клініка</h2>
+    <label class="fld" id="cfNameWrap">Назва клініки<input id="cfName" required maxlength="200"></label>
+    <div class="grid2">
+      <label class="fld">Місто<input id="cfCity" required maxlength="120"></label>
+      <label class="fld">Рівень<input id="cfLevel" maxlength="20" placeholder="1, 2, 3…"></label>
+    </div>
+    <label class="fld">Адреса<input id="cfAddress" required maxlength="300" placeholder="вул. Хрещатик, 1"></label>
+    <div class="fld">Тип закладу<div class="checks" id="cfCats"></div></div>
+    <label class="fld" id="cfSpecsWrap">Спеціальності через кому<textarea id="cfSpecs" rows="3" placeholder="Терапевт, Кардіолог, Діагностика УЗД"></textarea></label>
+    <div class="geo">
+      <span id="cfGeo" class="muted">Координати визначаться за адресою.</span>
+      <button type="button" class="btn sm" id="cfFind">Знайти адресу</button>
+      <button type="button" class="btn sm" id="cfPick">Вказати на карті</button>
+    </div>
+    <p id="clinicError" class="err" role="alert"></p>
+    <button class="btn primary" type="submit">Зберегти</button>
+  </form>
+</div>
+
+<div id="rareModal" class="modal" hidden>
+  <div class="modal-bg" data-close></div>
+  <form id="rareForm" class="modal-card">
+    <button class="x" type="button" data-close aria-label="Закрити">×</button>
+    <h2 id="rareFormTitle">Запропонувати запис</h2>
+    <p class="muted" id="rareFormNote">Запис стане видимим усім після перевірки адміністратором.</p>
+    <div class="grid2">
+      <label class="fld">Категорія<select id="rfCategory" required></select></label>
+      <label class="fld">Назва послуги / спеціаліста<input id="rfName" required maxlength="200"></label>
+      <label class="fld">Місто<input id="rfCity" required maxlength="120"></label>
+      <label class="fld">Район<input id="rfArea" maxlength="120"></label>
+    </div>
+    <label class="fld">Клініка<input id="rfClinic" required maxlength="200"></label>
+    <label class="fld">Адреса<input id="rfAddress" maxlength="300"></label>
+    <div class="grid2">
+      <label class="fld">Вартість<input id="rfPrice" maxlength="200"></label>
+      <label class="fld">Наявність<input id="rfAvailability" maxlength="300"></label>
+    </div>
+    <label class="fld">Умови<input id="rfConditions" maxlength="500"></label>
+    <label class="fld">Примітки<textarea id="rfNotes" rows="2" maxlength="1000"></textarea></label>
+    <p id="rareError" class="err" role="alert"></p>
+    <button class="btn primary" type="submit" id="rareSubmit">Надіслати на розгляд</button>
+  </form>
+</div>
+
+<div id="askModal" class="modal" hidden>
+  <div class="modal-bg" data-close></div>
+  <form id="askForm" class="modal-card narrow">
+    <h2 id="askTitle"></h2>
+    <p id="askText" class="muted"></p>
+    <label class="fld" id="askInputWrap"><input id="askInput" maxlength="200"></label>
+    <div class="ask-actions"><button class="btn" type="button" data-close>Скасувати</button><button class="btn primary" type="submit" id="askOk">OK</button></div>
+  </form>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+<script src="core.js"></script>
+<script src="admin.js"></script>
+<script src="rare.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

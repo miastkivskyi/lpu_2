@@ -1,0 +1,22 @@
+/* ---- адреси мережі, рівні ---- */
+.addr-more{margin:-4px 0 10px}
+.addr-more summary{cursor:pointer;font-weight:700;font-size:13px;color:var(--brand);padding:6px 2px;list-style:none}
+.addr-more summary::-webkit-details-marker{display:none}
+.addr-more[open] summary{margin-bottom:6px}
+.lvl{display:inline-block;background:#eef2ff;color:#3730a3;font-weight:800;font-size:11.5px;padding:1px 8px;border-radius:999px}
+.pin span i{font-size:11px}
+
+/* ---- список з пошуком ---- */
+.combo-host{position:relative}
+.combo-list{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:50;background:#fff;border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);max-height:280px;overflow:auto;padding:6px}
+.combo-item{display:flex;flex-direction:column;align-items:flex-start;gap:1px;width:100%;border:0;background:none;text-align:left;padding:8px 10px;border-radius:10px;cursor:pointer;color:var(--ink)}
+.combo-item span{font-weight:700;font-size:14px;line-height:1.3}
+.combo-item small{color:var(--muted);font-weight:500;font-size:12px;line-height:1.3}
+.combo-item:hover,.combo-item.on{background:#f1f5ff}
+.combo-item.custom{border-top:1px dashed var(--line);border-radius:0 0 10px 10px;margin-top:4px}
+.combo-item.custom span{color:var(--brand)}
+.combo-empty{padding:10px;color:var(--muted);font-size:13px}
+.add-spec .combo-host{flex:1}
+.spec-list small.req{color:#b45309}
+/* картка клініки: блоки не стискаються, інакше довгий список спеціальностей зникає */
+.detail>*{flex-shrink:0}

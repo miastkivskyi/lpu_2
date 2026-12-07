@@ -24,3 +24,15 @@
 .r-tags{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .r-ll{font-size:11px;font-weight:800;color:#065f46;background:#d1fae5;padding:2px 8px;border-radius:999px}
 .r-ll.off{color:#991b1b;background:#fee2e2}
+/* ЛЛ у пошуку клінік і в картці */
+.ll-check{display:flex;align-items:center;gap:10px;margin-top:10px;padding:9px 12px;border:1.5px solid var(--line);border-radius:12px;background:var(--soft);cursor:pointer;user-select:none}
+.ll-check:has(input:checked){border-color:#10b981;background:#ecfdf5}
+.ll-check input{width:18px;height:18px;accent-color:#10b981;flex-shrink:0;margin:0}
+.ll-check span{display:flex;flex-direction:column;line-height:1.25}
+.ll-check b{font-size:14px;color:var(--ink)}
+.ll-check small{font-size:12px;color:var(--muted);font-weight:500}
+em.ll{font-style:normal;display:inline-block;margin-left:6px;font-size:11px;font-weight:800;color:#065f46;background:#d1fae5;padding:1px 7px;border-radius:999px;vertical-align:1px}
+em.ll.off{color:#991b1b;background:#fee2e2}
+.add-spec{flex-wrap:wrap}
+.ll-add{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;color:var(--muted);cursor:pointer;width:100%}
+.ll-add input{accent-color:#10b981;margin:0}

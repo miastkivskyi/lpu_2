@@ -4,7 +4,8 @@ let map, cluster;
 document.head.insertAdjacentHTML("beforeend", `<link rel="stylesheet" href="ui.css">`);
 
 const markerById = new Map();
-const state = { tab: "clinics", specs: [], clinics: [], text: "", city: "", district: "", cats: new Set() };
+const state = { tab: "clinics", specs: [], clinics: [], text: "", city: "", district: "", cats: new Set(), ll: false };
+const llBadge = v => v > 0 ? `<em class="ll" title="Відкриває листок непрацездатності">ЛЛ</em>` : v < 0 ? `<em class="ll off" title="Не відкриває листок непрацездатності">без ЛЛ</em>` : "";
 let lastResult = [], listLimit = 150, openClinicId = null;
 
 // ---------- карта ----------
@@ -54,7 +55,7 @@ function popupHtml(loc) {
     <p class="addr">${esc(loc.address)}</p>
     <p class="meta">${esc(loc.city)}${loc.district ? " · " + esc(loc.district) : ""}${loc.level ? ` · рівень ${esc(loc.level)}` : ""}</p>
     <div class="tags">${cats}</div>
-    ${all.length ? `<div class="specs">${shown.map(s => `<span class="${selected.has(s.k) ? "hit" : ""}">${esc(s.label)}</span>`).join("")}${all.length > shown.length ? `<span class="more">+${all.length - shown.length}</span>` : ""}</div>` : ""}
+    ${all.length ? `<div class="specs">${shown.map(s => `<span class="${selected.has(s.k) ? "hit" : ""}">${esc(s.label)}${c.ll.get(s.k) > 0 ? " · ЛЛ" : ""}</span>`).join("")}${all.length > shown.length ? `<span class="more">+${all.length - shown.length}</span>` : ""}</div>` : ""}
     ${rareN ? `<p class="rare-note">★ ${rareN} ${plural(rareN, "рідкісна послуга", "рідкісні послуги", "рідкісних послуг")} за цією адресою</p>` : ""}
     <div class="pop-actions"><button type="button" class="primary" data-open-clinic="${c.id}" data-loc="${loc.id}">Детальніше</button><a href="https://www.google.com/maps/dir/?api=1&destination=${loc.lat},${loc.lng}" target="_blank" rel="noopener">Маршрут ↗</a></div>
   </div>`;
@@ -69,6 +70,8 @@ function matches(loc) {
   if (state.cats.size && !loc.categories?.some(k => state.cats.has(k))) return false;
   if (state.clinics.length && !state.clinics.includes(c.id)) return false;
   for (const s of state.specs) if (!c.specs.has(s)) return false;
+  // «Відкривають ЛЛ»: для обраних спеціальностей — кожна з позначкою ЛЛ; без спеціальностей — будь-яка
+  if (state.ll && (state.specs.length ? !state.specs.every(k => c.ll.get(k) === 1) : ![...c.ll.values()].includes(1))) return false;
   if (state.text) {
     const t = state.text;
     if (!c.key.includes(t) && ![...c.specs].some(k => k.includes(t)) && !norm(loc.address).includes(t)) return false;
@@ -195,6 +198,7 @@ function syncHash() {
     if (state.city) p.set("city", state.city);
     if (state.district) p.set("d", state.district);
     state.cats.forEach(c => p.append("t", c));
+    if (state.ll) p.set("ll", "1");
   }
   if (openClinicId) p.set("open", openClinicId);
   const h = p.toString();
@@ -206,6 +210,7 @@ function readHash() {
   state.clinics = p.getAll("c").map(Number).filter(id => DB.clinics.has(id));
   state.city = p.get("city") || ""; state.district = p.get("d") || "";
   state.cats = new Set(p.getAll("t").filter(k => CAT[k]));
+  state.ll = p.get("ll") === "1"; if ($("llOnly")) $("llOnly").checked = state.ll;
   return p;
 }
 
@@ -229,7 +234,7 @@ function clinicDetailHtml(c, focusLocId) {
   const baseRows = c.base.filter(b => admin || !b.hidden).sort((a, b) => byUk(label(a), label(b))).filter(b => admin || b.hidden || !seen.has(b.key) && seen.add(b.key)).map(b => {
     const p = pendingFor(b.orig);
     return `<li class="${b.hidden ? "is-hidden" : ""} ${state.specs.includes(b.key) ? "is-hit" : ""}">
-      <span class="sp">${esc(label(b))}${norm(label(b)) !== norm(b.orig) ? `<small>у базі: ${esc(b.orig)}</small>` : ""}${b.hidden ? `<small>приховано</small>` : ""}${p ? (p.corrected_specialty === DEL_MARK ? `<small class="req">запит на видалення</small>` : `<small>пропозиція: ${esc(p.corrected_specialty)}</small>`) : ""}</span>
+      <span class="sp"><span class="sp-name">${esc(label(b))}${b.hidden ? "" : llBadge(c.ll.get(b.key))}</span>${norm(label(b)) !== norm(b.orig) ? `<small>у базі: ${esc(b.orig)}</small>` : ""}${b.hidden ? `<small>приховано</small>` : ""}${p ? (p.corrected_specialty === DEL_MARK ? `<small class="req">запит на видалення</small>` : `<small>пропозиція: ${esc(p.corrected_specialty)}</small>`) : ""}</span>
       <span class="acts">
         ${!b.hidden ? `<button type="button" title="Запропонувати виправлення назви" data-correct="${esc(b.orig)}">✎</button>` : ""}
         ${!b.hidden && !admin && !p ? `<button type="button" title="Запросити видалення спеціальності" data-request-spec-del="${esc(b.orig)}">🗑</button>` : ""}
@@ -238,7 +243,7 @@ function clinicDetailHtml(c, focusLocId) {
     </li>`;
   }).join("");
   const extraRows = c.extras.map(x => `
-    <li class="extra ${state.specs.includes(x.key) ? "is-hit" : ""}"><span class="sp">${esc(DB.specs.get(x.key) || cap(x.specialty))}<small>${x.is_admin ? "адмін" : "додано"} · ${esc(x.added_by_surname || "невідомо")}</small></span>
+    <li class="extra ${state.specs.includes(x.key) ? "is-hit" : ""}"><span class="sp"><span class="sp-name">${esc(DB.specs.get(x.key) || cap(x.specialty))}${llBadge(c.ll.get(x.key))}</span>${norm(DB.specs.get(x.key) || "") !== norm(x.specialty) ? `<small>як додано: ${esc(x.specialty)}</small>` : ""}<small>${x.is_admin ? "адмін" : "додано"} · ${esc(x.added_by_surname || "невідомо")}</small></span>
       <span class="acts">${admin ? `<button type="button" title="Видалити" data-del-extra="${x.id}">×</button>` : pendingFor(x.specialty) ? "" : `<button type="button" title="Запросити видалення спеціальності" data-request-spec-del="${esc(x.specialty)}">🗑</button>`}</span></li>`).join("");
   const rare = rareForClinic(c);
   const rank = l => l.id === focusLocId ? 0 : (state.city && l.cityKey === state.city ? (state.district && l.district === state.district ? 1 : 2) : 3);
@@ -265,6 +270,7 @@ function clinicDetailHtml(c, focusLocId) {
     <form class="add-spec" data-add-spec-form>
       <div class="combo-wrap"><input name="spec" maxlength="120" placeholder="${signed ? "Почніть вводити спеціальність…" : "Увійдіть, щоб додати спеціальність"}" autocomplete="off"></div>
       <button class="btn primary sm" type="submit">Додати</button>
+      <label class="ll-add"><input type="checkbox" name="ll"> відкриває ЛЛ</label>
     </form>
     <ul class="spec-list">${extraRows}${baseRows || (extraRows ? "" : `<li class="muted">Спеціальностей поки немає.</li>`)}</ul>
 
@@ -290,14 +296,14 @@ function bindSpecCombo(c, form) {
   combo(input, {
     items: q => {
       const t = norm(q);
-      return [...DB.specs.entries()].filter(([k]) => !c.specs.has(k) && (!t || k.includes(t)))
+      return [...DB.specs.entries()].filter(([k]) => (!c.specs.has(k) || form.elements.ll.checked && c.ll.get(k) !== 1) && (!t || k.includes(t)))
         .map(([k, label]) => ({ label, value: label, n: countSpec(k), s: t && k.startsWith(t) ? 0 : 1 }))
         .sort((x, y) => x.s - y.s || y.n - x.n || byUk(x.label, y.label))
         .map(x => ({ ...x, sub: `${x.n} ${plural(x.n, "клініка", "клініки", "клінік")} на карті` }));
     },
     allowCustom: q => `+ Додати нову спеціальність «${q}»`,
     empty: "Усі відомі спеціальності вже є — введіть свою назву",
-    onPick: x => { input.value = x.value; addSpecialty(c, x.value.trim()).then(ok => { if (ok) input.value = ""; }); },
+    onPick: x => { input.value = x.value; addSpecialty(c, withLL(form, x.value.trim())).then(ok => { if (ok) input.value = ""; }); },
   });
 }
 function refreshClinic() { if (openClinicId) { const v = $("viewClinic"), top = v.scrollTop; openClinic(openClinicId); v.scrollTop = top; } }
@@ -356,13 +362,14 @@ function bind() {
   });
   $("city").addEventListener("change", e => { state.city = e.target.value; state.district = ""; fillDistricts(); apply(); });
   $("district").addEventListener("change", e => { state.district = e.target.value; apply(); });
+  $("llOnly").addEventListener("change", e => { state.ll = e.target.checked; apply(); });
   $("cats").addEventListener("click", e => {
     const b = e.target.closest("[data-cat]"); if (!b) return;
     const k = b.dataset.cat; state.cats.has(k) ? state.cats.delete(k) : state.cats.add(k);
     renderCats(); apply();
   });
   $("reset").addEventListener("click", () => {
-    Object.assign(state, { specs: [], clinics: [], text: "", city: "", district: "", cats: new Set() });
+    Object.assign(state, { specs: [], clinics: [], text: "", city: "", district: "", cats: new Set(), ll: false }); $("llOnly").checked = false;
     $("q").value = ""; $("city").value = ""; fillDistricts(); renderCats(); apply();
   });
   $("list").addEventListener("click", e => {
@@ -407,8 +414,10 @@ function onDetailSubmit(e) {
   if (!e.target.matches("[data-add-spec-form]")) return;
   e.preventDefault();
   const c = DB.clinics.get(openClinicId), input = e.target.elements.spec;
-  addSpecialty(c, input.value.trim()).then(ok => { if (ok) input.value = ""; });
+  addSpecialty(c, withLL(e.target, input.value.trim())).then(ok => { if (ok) input.value = ""; });
 }
+// галочка «відкриває ЛЛ» у формі додавання дописує позначку «+ЛЛ» до назви
+const withLL = (form, v) => v && form.elements.ll?.checked && !llParse(v).ll ? `${v} +ЛЛ` : v;
 
 (async function start() {
   initMap(); bindAuth(); bindAdmin(); bindRare();

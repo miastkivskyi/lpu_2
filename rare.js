@@ -45,6 +45,8 @@ function rareIndex() {
     if (r.area && locs.length > 1) { const dk = distKey(r.area); const f = locs.filter(l => l.district && distKey(l.district) === dk); if (f.length) locs = f; }
     if (locs.length && locs.length <= 3) {
       r.locs = locs;
+      // запис рідкісних «лікар … ЛЛ» дає клініці ознаку ЛЛ для цієї спеціальності
+      if (llState(r) === 1) { const sk = specKey(llParse(r.name).base); if (DB.specs.has(sk)) locs.forEach(l => { if (!l.clinic.ll.has(sk)) l.clinic.ll.set(sk, 1); }); }
       locs.forEach(l => (rareByLoc.get(l.id) || rareByLoc.set(l.id, []).get(l.id)).push(r));
     }
   }

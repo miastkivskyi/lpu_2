@@ -53,6 +53,22 @@ async function proposeCorrection(c, orig) {
     await reloadEverything(isAdmin() ? "Назву спеціальності виправлено." : "Пропозицію передано адміністратору.");
   } catch (e) { setStatus("Не вдалося надіслати: " + e.message, true); }
 }
+// Галочка «ЛЛ» біля спеціальності (лише адмін): зберігається одразу як затверджене виправлення назви
+// («Невролог» → «Невролог +ЛЛ» і назад), тож потрапляє в архів змін і працює для базових і доданих спеціальностей.
+async function toggleSpecLL(c, orig) {
+  if (!isAdmin()) return;
+  const cur = DB.corrections.find(x => x.status === "approved" && x.corrected_specialty !== DEL_MARK && norm(x.clinic_name) === c.key && norm(x.original_specialty) === norm(orig));
+  const p = llParse(cur ? cur.corrected_specialty : orig), on = p.ll !== 1;
+  const next = on ? `${p.base} +ЛЛ` : p.base;
+  try {
+    if (cur) await api(`/rest/v1/specialty_corrections?id=eq.${cur.id}`, { method: "PATCH", headers: { "Content-Type": "application/json", Prefer: "return=minimal" }, body: JSON.stringify({ corrected_specialty: next, reviewed_by: PROFILE.surname, reviewed_at: new Date().toISOString() }) });
+    else {
+      const rows = await jsonPost("/rest/v1/specialty_corrections", { clinic_name: c.name, original_specialty: orig, corrected_specialty: next, submitted_by_surname: PROFILE.surname, user_id: SESSION.user.id, status: "pending" });
+      if (rows?.[0]?.id) await reviewRow("specialty_corrections", rows[0].id, "approved", true);
+    }
+    await reloadEverything(on ? `${p.base}: відкриває ЛЛ.` : `${p.base}: позначку ЛЛ знято.`);
+  } catch (e) { setStatus("Не вдалося зберегти ЛЛ: " + e.message, true); }
+}
 async function requestSpecDeletion(c, spec) {
   if (!requireLogin(() => requestSpecDeletion(c, spec))) return;
   const ok = await ask({ title: "Запросити видалення?", text: `Попросити адміністратора прибрати «${spec}» з клініки ${c.name}? Наприклад, якщо такого лікаря там більше немає.`, ok: "Надіслати запит" });

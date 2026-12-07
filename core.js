@@ -133,7 +133,8 @@ async function loadAll() {
 
   const hiddenC = new Set(DB.hiddenClinics.map(x => norm(x.clinic_name)));
   const hiddenS = new Set(DB.hiddenSpecs.map(x => norm(x.clinic_name) + "|" + norm(x.specialty)));
-  const corr = new Map(DB.corrections.filter(x => x.status === "approved" && x.corrected_specialty !== DEL_MARK).map(x => [norm(x.clinic_name) + "|" + norm(x.original_specialty), x.corrected_specialty]));
+  // найновіше затверджене виправлення перемагає (список відсортовано від нових до старих)
+  const corr = new Map(DB.corrections.filter(x => x.status === "approved" && x.corrected_specialty !== DEL_MARK).reverse().map(x => [norm(x.clinic_name) + "|" + norm(x.original_specialty), x.corrected_specialty]));
   const extraBy = new Map();
   DB.extras.forEach(x => { const k = norm(x.clinic_name); (extraBy.get(k) || extraBy.set(k, []).get(k)).push(x); });
 
@@ -153,7 +154,7 @@ async function loadAll() {
       if (!hidden && k) keys.add(k);
     }
     const ex = extraBy.get(nk) || [];
-    for (const x of ex) { const k = addLL(x.specialty); if (k) keys.add(k); x.key = k; }
+    for (const x of ex) { x.corrected = corr.get(nk + "|" + norm(x.specialty)) || ""; const k = addLL(x.corrected || x.specialty); if (k) keys.add(k); x.key = k; }
     DB.clinics.set(c.id, { id: c.id, name: c.name, key: nk, hidden: hiddenC.has(nk), base, extras: ex, specs: keys, ll, locs: [], rare: [] });
   }
   for (const [k, m] of variants) DB.specs.set(k, cap([...m.entries()].sort((a, b) => b[1] - a[1])[0][0]));

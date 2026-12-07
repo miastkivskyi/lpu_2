@@ -230,12 +230,16 @@ function clinicDetailHtml(c, focusLocId) {
   const signed = !!PROFILE, admin = isAdmin();
   const pendingFor = s => DB.corrections.find(x => x.status === "pending" && norm(x.clinic_name) === c.key && norm(x.original_specialty) === norm(s));
   const label = b => DB.specs.get(b.key) || cap(b.corrected || b.orig);
+  // адмін бачить галочку ЛЛ замість зеленої мітки; червона «без ЛЛ» лишається
+  const badge = v => admin ? (v < 0 ? llBadge(v) : "") : llBadge(v);
+  const llBox = (raw, orig) => { const on = llParse(raw).ll === 1; return `<button type="button" class="ll-tg ${on ? "on" : ""}" role="checkbox" aria-checked="${on}" title="${on ? "Відкриває ЛЛ — натисніть, щоб зняти" : "Позначити: відкриває ЛЛ"}" data-ll-toggle="${esc(orig)}"><i></i>ЛЛ</button>`; };
   const seen = new Set(c.extras.map(x => x.key));
   const baseRows = c.base.filter(b => admin || !b.hidden).sort((a, b) => byUk(label(a), label(b))).filter(b => admin || b.hidden || !seen.has(b.key) && seen.add(b.key)).map(b => {
     const p = pendingFor(b.orig);
     return `<li class="${b.hidden ? "is-hidden" : ""} ${state.specs.includes(b.key) ? "is-hit" : ""}">
-      <span class="sp"><span class="sp-name">${esc(label(b))}${b.hidden ? "" : llBadge(c.ll.get(b.key))}</span>${norm(label(b)) !== norm(b.orig) ? `<small>у базі: ${esc(b.orig)}</small>` : ""}${b.hidden ? `<small>приховано</small>` : ""}${p ? (p.corrected_specialty === DEL_MARK ? `<small class="req">запит на видалення</small>` : `<small>пропозиція: ${esc(p.corrected_specialty)}</small>`) : ""}</span>
+      <span class="sp"><span class="sp-name">${esc(label(b))}${b.hidden ? "" : badge(c.ll.get(b.key))}</span>${norm(label(b)) !== norm(b.orig) ? `<small>у базі: ${esc(b.orig)}</small>` : ""}${b.hidden ? `<small>приховано</small>` : ""}${p ? (p.corrected_specialty === DEL_MARK ? `<small class="req">запит на видалення</small>` : `<small>пропозиція: ${esc(p.corrected_specialty)}</small>`) : ""}</span>
       <span class="acts">
+        ${admin && !b.hidden ? llBox(b.corrected || b.orig, b.orig) : ""}
         ${!b.hidden ? `<button type="button" title="Запропонувати виправлення назви" data-correct="${esc(b.orig)}">✎</button>` : ""}
         ${!b.hidden && !admin && !p ? `<button type="button" title="Запросити видалення спеціальності" data-request-spec-del="${esc(b.orig)}">🗑</button>` : ""}
         ${admin ? (b.hidden ? `<button type="button" title="Повернути" data-unhide-spec="${esc(b.orig)}">↺</button>` : `<button type="button" title="Приховати спеціальність" data-hide-spec="${esc(b.orig)}">×</button>`) : ""}
@@ -243,8 +247,8 @@ function clinicDetailHtml(c, focusLocId) {
     </li>`;
   }).join("");
   const extraRows = c.extras.map(x => `
-    <li class="extra ${state.specs.includes(x.key) ? "is-hit" : ""}"><span class="sp"><span class="sp-name">${esc(DB.specs.get(x.key) || cap(x.specialty))}${llBadge(c.ll.get(x.key))}</span>${norm(DB.specs.get(x.key) || "") !== norm(x.specialty) ? `<small>як додано: ${esc(x.specialty)}</small>` : ""}<small>${x.is_admin ? "адмін" : "додано"} · ${esc(x.added_by_surname || "невідомо")}</small></span>
-      <span class="acts">${admin ? `<button type="button" title="Видалити" data-del-extra="${x.id}">×</button>` : pendingFor(x.specialty) ? "" : `<button type="button" title="Запросити видалення спеціальності" data-request-spec-del="${esc(x.specialty)}">🗑</button>`}</span></li>`).join("");
+    <li class="extra ${state.specs.includes(x.key) ? "is-hit" : ""}"><span class="sp"><span class="sp-name">${esc(DB.specs.get(x.key) || cap(x.specialty))}${badge(c.ll.get(x.key))}</span>${norm(DB.specs.get(x.key) || "") !== norm(x.specialty) ? `<small>як додано: ${esc(x.specialty)}</small>` : ""}<small>${x.is_admin ? "адмін" : "додано"} · ${esc(x.added_by_surname || "невідомо")}</small></span>
+      <span class="acts">${admin ? `${llBox(x.corrected || x.specialty, x.specialty)}<button type="button" title="Видалити" data-del-extra="${x.id}">×</button>` : pendingFor(x.specialty) ? "" : `<button type="button" title="Запросити видалення спеціальності" data-request-spec-del="${esc(x.specialty)}">🗑</button>`}</span></li>`).join("");
   const rare = rareForClinic(c);
   const rank = l => l.id === focusLocId ? 0 : (state.city && l.cityKey === state.city ? (state.district && l.district === state.district ? 1 : 2) : 3);
   const sortedLocs = [...c.locs].sort((a, b) => rank(a) - rank(b));
@@ -397,6 +401,7 @@ function onDetailClick(e) {
     L.popup({ maxWidth: 320, minWidth: 260 }).setLatLng([loc.lat, loc.lng]).setContent(popupHtml(loc)).openOn(map);
     return;
   }
+  if (d.llToggle) return toggleSpecLL(c, d.llToggle);
   if (d.correct) return proposeCorrection(c, d.correct);
   if (d.requestSpecDel) return requestSpecDeletion(c, d.requestSpecDel);
   if (d.hideSpec) return setSpecHidden(c, d.hideSpec, true);

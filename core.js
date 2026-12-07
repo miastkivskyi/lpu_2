@@ -24,6 +24,19 @@ const SPEC_MERGE_N = new Map(Object.entries(SPEC_MERGE).map(([k, v]) => [norm(k)
 const canonSpec = s => SPEC_MERGE_N.get(norm(s)) || s;
 const specKey = s => norm(canonSpec(s));
 const DEL_MARK = "[видалити]";
+// Позначка ЛЛ (листок непрацездатності) у назві спеціальності: «Травматолог +ЛЛ», «Невролог ЛЛ не відкриває».
+// Спеціальність обʼєднується з основною («Ортопед-травматолог»), а ЛЛ стає ознакою клініки для цієї спеціальності.
+const LLC = "А-ЯҐЄІЇа-яґєії";
+const SPEC_LL_NEG = new RegExp(`ЛЛ\\s*(не|не\\s*відкрива\\S*)\\s*(відкрива\\S*)?(?=[^${LLC}]|$)|(^|[^${LLC}])(без|не\\s*відкрива\\S*)\\s*ЛЛ`, "i");
+const SPEC_LL_ANY = new RegExp(`(^|[^${LLC}])ЛЛ([^${LLC}]|$)`, "i");
+function llParse(raw) {
+  const s = String(raw || "");
+  if (!SPEC_LL_ANY.test(s)) return { base: s, ll: 0 };
+  const ll = SPEC_LL_NEG.test(s) ? -1 : 1;
+  const base = s.replace(SPEC_LL_NEG, " ").replace(new RegExp(`[+(]?\\s*(відкрива\\S*\\s*)?ЛЛ(\\s*\\)|\\s*відкрива\\S*)?(?=[^${LLC}]|$)`, "gi"), " ")
+    .replace(/[\s+,;:.\-–—()]+$/g, "").replace(/^[\s+,;:.\-–—()]+/g, "").replace(/\s+/g, " ").trim();
+  return { base: base || s, ll };
+}
 const esc = v => String(v ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 const cap = s => s ? s.charAt(0).toLocaleUpperCase("uk") + s.slice(1) : s;
 const byUk = (a, b) => String(a).localeCompare(String(b), "uk");
@@ -120,7 +133,8 @@ async function loadAll() {
 
   const hiddenC = new Set(DB.hiddenClinics.map(x => norm(x.clinic_name)));
   const hiddenS = new Set(DB.hiddenSpecs.map(x => norm(x.clinic_name) + "|" + norm(x.specialty)));
-  const corr = new Map(DB.corrections.filter(x => x.status === "approved" && x.corrected_specialty !== DEL_MARK).map(x => [norm(x.clinic_name) + "|" + norm(x.original_specialty), x.corrected_specialty]));
+  // найновіше затверджене виправлення перемагає (список відсортовано від нових до старих)
+  const corr = new Map(DB.corrections.filter(x => x.status === "approved" && x.corrected_specialty !== DEL_MARK).reverse().map(x => [norm(x.clinic_name) + "|" + norm(x.original_specialty), x.corrected_specialty]));
   const extraBy = new Map();
   DB.extras.forEach(x => { const k = norm(x.clinic_name); (extraBy.get(k) || extraBy.set(k, []).get(k)).push(x); });
 
@@ -130,17 +144,18 @@ async function loadAll() {
   DB.clinics = new Map(); DB.specs = new Map();
   for (const c of clinics) {
     const nk = norm(c.name);
-    const base = [], keys = new Set();
+    const base = [], keys = new Set(), ll = new Map();
+    const addLL = raw => { const p = llParse(raw), k = addSpec(p.base); if (k && p.ll && !(ll.get(k) < 0)) ll.set(k, p.ll); return k; };
     for (const s of c.specialties || []) {
       const hidden = hiddenS.has(nk + "|" + norm(s));
       const corrected = corr.get(nk + "|" + norm(s)) || "";
-      const k = hidden ? specKey(corrected || s) : addSpec(corrected || s);
+      const k = hidden ? specKey(llParse(corrected || s).base) : addLL(corrected || s);
       base.push({ orig: s, corrected, hidden, key: k });
       if (!hidden && k) keys.add(k);
     }
     const ex = extraBy.get(nk) || [];
-    for (const x of ex) { const k = addSpec(x.specialty); if (k) keys.add(k); x.key = k; }
-    DB.clinics.set(c.id, { id: c.id, name: c.name, key: nk, hidden: hiddenC.has(nk), base, extras: ex, specs: keys, locs: [], rare: [] });
+    for (const x of ex) { x.corrected = corr.get(nk + "|" + norm(x.specialty)) || ""; const k = addLL(x.corrected || x.specialty); if (k) keys.add(k); x.key = k; }
+    DB.clinics.set(c.id, { id: c.id, name: c.name, key: nk, hidden: hiddenC.has(nk), base, extras: ex, specs: keys, ll, locs: [], rare: [] });
   }
   for (const [k, m] of variants) DB.specs.set(k, cap([...m.entries()].sort((a, b) => b[1] - a[1])[0][0]));
   DB.locs = locs.filter(l => DB.clinics.has(l.clinic_id) && l.lat != null).map(l => {

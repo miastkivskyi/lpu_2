@@ -59,7 +59,7 @@
         </div>
         <div class="row">
           <label class="select"><span>Місто</span><select id="rcity"><option value="">Усі міста</option></select></label>
-          <label class="select"><span>Показати</span><select id="rmode"><option value="">Усі записи</option><option value="map">Лише з точкою на карті</option></select></label>
+          <label class="select"><span>Показати</span><select id="rmode"><option value="">Усі записи</option><option value="map">Лише з точкою на карті</option><option value="ll">Відкривають ЛЛ (непрацездатність)</option></select></label>
         </div>
         <div class="cats" id="rcats" role="group" aria-label="Категорія"></div>
       </div>
@@ -154,6 +154,7 @@
       <label class="fld">Вартість<input id="rfPrice" maxlength="200"></label>
       <label class="fld">Наявність<input id="rfAvailability" maxlength="300"></label>
     </div>
+    <label class="fld">Листок непрацездатності (ЛЛ)<select id="rfLL"><option value="">Не вказано</option><option value="on">Відкриває ЛЛ</option><option value="off">Не відкриває ЛЛ</option></select></label>
     <label class="fld">Умови<input id="rfConditions" maxlength="500"></label>
     <label class="fld">Примітки<textarea id="rfNotes" rows="2" maxlength="1000"></textarea></label>
     <p id="rareError" class="err" role="alert"></p>

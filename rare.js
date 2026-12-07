@@ -6,6 +6,20 @@ const RARE_CATS = [
 let RARE = [], rareByLoc = new Map(), rareCluster = null, rareLimit = 150, rareLoaded = false;
 const rstate = { q: "", city: "", cats: new Set(), mode: "" };
 
+// Листок непрацездатності (ЛЛ): у формі обирається окремо і зберігається міткою на початку «Умов»;
+// для старих записів ознака береться з тексту («ЛЛ за показами», «БЕЗ ЛЛ», «непрацездатність»).
+const LL_ON = "Відкриває ЛЛ", LL_OFF = "Без ЛЛ";
+const LL_TAG = /^\s*(Відкриває ЛЛ|Без ЛЛ)\s*[·;,.]?\s*/;
+const LL_WORD = /^(лл|лн|лікарнян\S*|непрацездатн\S*|листок|лист|листа)$/;
+const LL_LETTERS = "А-ЯҐЄІЇа-яґєії";
+const LL_NEG = new RegExp(`(^|[^${LL_LETTERS}])(без|не|нема[єа]?)\\s*(ЛЛ|лікарнян|листк|листа непрац)`, "i");
+const LL_POS = new RegExp(`(^|[^${LL_LETTERS}])ЛЛ([^${LL_LETTERS}]|$)|непрацездатн|лікарнян(ий|ого|ому|і|их)([^${LL_LETTERS}]|$)`, "i");
+function llState(r) {
+  if (r._ll !== undefined) return r._ll;
+  const t = [r.name, r.clinic, r.conditions, r.notes, r.availability].join(" ");
+  return (r._ll = LL_NEG.test(t) ? -1 : LL_POS.test(t) ? 1 : 0);
+}
+
 const baseKey = s => norm(s).replace(/\(.*?\)/g, " ").replace(/["«»“”„]/g, "").replace(/(^|\s)г\.?\s?о\.?(?=\s|$)/g, " ")
   .replace(/\s(філіал|filial).*$/, " ").replace(/[+]/g, " ").replace(/[.,;:\-–—\s]+$/g, "").replace(/\s+/g, " ").trim();
 const distKey = s => norm(s).replace(/['’]/g, "").replace(/ район$/, "").slice(0, 5);
@@ -43,7 +57,7 @@ function rareCardHtml(r, compact = false, pending = false) {
   const c = r.locs?.[0]?.clinic;
   const line = (label, v) => v ? `<div class="r-line"><span>${label}</span>${esc(v)}</div>` : "";
   return `<article class="r-card ${compact ? "compact" : ""}">
-    <div class="r-top"><span class="r-cat" style="--c:${rareColor(r.category)}">${esc(r.category)}</span>${r.locs?.length ? `<span class="r-pin" title="Є точка на карті">● на карті</span>` : ""}</div>
+    <div class="r-top"><span class="r-tags"><span class="r-cat" style="--c:${rareColor(r.category)}">${esc(r.category)}</span>${llState(r) > 0 ? `<span class="r-ll" title="Відкриває листок непрацездатності">ЛЛ</span>` : llState(r) < 0 ? `<span class="r-ll off" title="Не відкриває листок непрацездатності">без ЛЛ</span>` : ""}</span>${r.locs?.length ? `<span class="r-pin" title="Є точка на карті">● на карті</span>` : ""}</div>
     <h4>${esc(r.name)}</h4>
     ${compact ? "" : `<div class="r-clinic">${c ? `<button type="button" class="lnk" data-rare-open="${c.id}" data-loc="${r.locs[0].id}">${esc(r.clinic)}</button>` : esc(r.clinic)}</div>`}
     <div class="r-meta">${esc(r.city)}${r.area ? " · " + esc(r.area) : ""}${r.address ? " · " + esc(r.address) : ""}</div>
@@ -60,9 +74,13 @@ function rareMatches(r) {
   if (rstate.city && r.cityKey !== rstate.city) return false;
   if (rstate.cats.size && !rstate.cats.has(r.category)) return false;
   if (rstate.mode === "map" && !r.locs.length) return false;
+  if (rstate.mode === "ll" && llState(r) !== 1) return false;
   if (rstate.q) {
+    // слова «ЛЛ», «лікарняний», «непрацездатність» у пошуку = фільтр «відкриває ЛЛ»
+    const words = rstate.q.split(" "), rest = words.filter(w => !LL_WORD.test(w));
+    if (rest.length < words.length && llState(r) !== 1) return false;
     const hay = norm([r.name, r.clinic, r.area, r.address, r.notes, r.conditions, r.availability, r.price].join(" "));
-    if (!rstate.q.split(" ").every(w => hay.includes(w))) return false;
+    if (!rest.every(w => hay.includes(w))) return false;
   }
   return true;
 }
@@ -127,7 +145,10 @@ function openRareForm(r = null) {
   if (r) {
     const set = (id, v) => { $(id).value = v || ""; };
     set("rfCategory", r.category); set("rfName", r.name); set("rfCity", r.city); set("rfArea", r.area); set("rfClinic", r.clinic);
-    set("rfAddress", r.address); set("rfPrice", r.price); set("rfAvailability", r.availability); set("rfConditions", r.conditions); set("rfNotes", r.notes);
+    set("rfAddress", r.address); set("rfPrice", r.price); set("rfAvailability", r.availability); set("rfNotes", r.notes);
+    const m = (r.conditions || "").match(LL_TAG);
+    set("rfConditions", (r.conditions || "").replace(LL_TAG, ""));
+    $("rfLL").value = m ? (m[1] === LL_ON ? "on" : "off") : llState(r) > 0 ? "on" : llState(r) < 0 ? "off" : "";
   } else if (openClinicId) {
     const c = DB.clinics.get(openClinicId), l = c?.locs[0];
     $("rfClinic").value = c?.name || ""; $("rfCity").value = l?.city || "";
@@ -141,8 +162,10 @@ async function saveRare(e) {
   const body = {
     category: $("rfCategory").value, name: $("rfName").value.trim(), city: $("rfCity").value.trim(), area: $("rfArea").value.trim(),
     clinic: $("rfClinic").value.trim(), address: $("rfAddress").value.trim(), price: $("rfPrice").value.trim(),
-    availability: $("rfAvailability").value.trim(), conditions: $("rfConditions").value.trim(), notes: $("rfNotes").value.trim(),
+    availability: $("rfAvailability").value.trim(), conditions: $("rfConditions").value.trim().replace(LL_TAG, ""), notes: $("rfNotes").value.trim(),
   };
+  const ll = $("rfLL").value === "on" ? LL_ON : $("rfLL").value === "off" ? LL_OFF : "";
+  if (ll) body.conditions = body.conditions ? `${ll} · ${body.conditions}` : ll;
   try {
     if (rareEditing) {
       await api(`/rest/v1/rare_service_records?id=eq.${rareEditing.id}`, { method: "PATCH", headers: { "Content-Type": "application/json", Prefer: "return=minimal" }, body: JSON.stringify({ ...body, updated_at: new Date().toISOString() }) });
@@ -204,7 +227,21 @@ function bindRare() {
 
 // Форма запису: місто і клініка обираються зі списку; клініки — лише з обраного міста, з адресами.
 function bindRareFormCombos() {
-  const cityI = $("rfCity"), clinicI = $("rfClinic");
+  const cityI = $("rfCity"), clinicI = $("rfClinic"), nameI = $("rfName");
+  // Назва: спеціальності з бази клінік (для «Лікар») і назви вже наявних записів обраної категорії.
+  combo(nameI, {
+    items: q => {
+      const t = norm(q), cat = $("rfCategory").value, seen = new Map();
+      const add = (label, sub) => { const k = norm(label); if (k && (!t || k.includes(t)) && !seen.has(k)) seen.set(k, { label, value: label, sub }); };
+      if (cat === "Лікар") for (const v of DB.specs.values()) add(v, "спеціальність із бази клінік");
+      const cnt = new Map(); RARE.filter(r => r.category === cat).forEach(r => cnt.set(r.name, (cnt.get(r.name) || 0) + 1));
+      for (const [n, k] of cnt) add(n, `${k} ${plural(k, "запис", "записи", "записів")} у рідкісних`);
+      return [...seen.values()].sort((a, b) => (t ? (norm(a.label).startsWith(t) ? 0 : 1) - (norm(b.label).startsWith(t) ? 0 : 1) : 0) || byUk(a.label, b.label)).slice(0, 60);
+    },
+    allowCustom: q => `+ Свій варіант: «${q}»`,
+    empty: "Нічого не знайдено — введіть назву вручну",
+    onPick: x => { nameI.value = x.value; },
+  });
   combo(cityI, {
     items: q => {
       const t = norm(q), counts = new Map();

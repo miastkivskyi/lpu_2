@@ -42,3 +42,18 @@ em.ll.off{color:#991b1b;background:#fee2e2}
 .ll-tg.on{color:#065f46;background:#d1fae5}
 .ll-tg.on i{background:#10b981;border-color:#10b981}
 .ll-tg.on i::after{content:"";position:absolute;left:4px;top:1px;width:3px;height:7px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}
+/* компактні фільтри: більше місця для списку клінік */
+.search{gap:8px;padding-bottom:10px}
+.select{gap:3px}
+.select span{font-size:10.5px}
+.select select{height:38px;font-size:13.5px}
+.cats{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin:0 -18px;padding:1px 18px;-webkit-mask-image:linear-gradient(90deg,transparent 0,#000 18px,#000 calc(100% - 28px),transparent);mask-image:linear-gradient(90deg,transparent 0,#000 18px,#000 calc(100% - 28px),transparent)}
+.cats::-webkit-scrollbar{display:none}
+.cat{flex:none;padding:3px 9px;font-size:12px;gap:5px;white-space:nowrap}
+.cat i{width:8px;height:8px}
+.ll-check{margin-top:0;padding:6px 10px;gap:8px;border-radius:10px}
+.ll-check span{flex-direction:row;align-items:baseline;gap:6px;flex-wrap:wrap}
+.ll-check b{font-size:13px}
+.ll-check small{font-size:11.5px}
+.ll-check input{width:16px;height:16px}
+.results-head{padding:8px 18px}

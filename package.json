@@ -1,0 +1,10 @@
+{
+  "name": "lpu-map",
+  "private": true,
+  "engines": { "node": ">=22" },
+  "dependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "@vercel/functions": "^4.0.8",
+    "sharp": "^0.35.6"
+  }
+}

@@ -62,25 +62,9 @@ function popupHtml(loc) {
 }
 
 // ---------- фільтрація клінік ----------
-function matches(loc) {
-  const c = loc.clinic;
-  if (c.hidden) return false;
-  if (state.city && loc.cityKey !== state.city) return false;
-  if (state.district && loc.district !== state.district) return false;
-  if (state.cats.size && !loc.categories?.some(k => state.cats.has(k))) return false;
-  if (state.clinics.length && !state.clinics.includes(c.id)) return false;
-  for (const s of state.specs) if (!c.specs.has(s)) return false;
-  // «Відкривають ЛЛ»: для обраних спеціальностей — кожна з позначкою ЛЛ; без спеціальностей — будь-яка
-  if (state.ll && (state.specs.length ? !state.specs.every(k => c.ll.get(k) === 1) : ![...c.ll.values()].includes(1))) return false;
-  if (state.text) {
-    const t = state.text;
-    if (!c.key.includes(t) && ![...c.specs].some(k => k.includes(t)) && !norm(loc.address).includes(t)) return false;
-  }
-  return true;
-}
 function apply({ fit = true } = {}) {
   if (state.tab !== "clinics") return;
-  const res = DB.locs.filter(matches);
+  const res = DB.locs.filter(l => clinicMatches(l, state));
   lastResult = res;
   cluster.clearLayers(); markerById.clear();
   cluster.addLayers(res.map(loc => {
@@ -201,11 +185,13 @@ function syncHash() {
     if (state.ll) p.set("ll", "1");
   }
   if (openClinicId) p.set("open", openClinicId);
+  // фільтри йдуть після «?», а не «#»: лише так месенджер бачить їх і показує картинку карти
   const h = p.toString();
-  history.replaceState(null, "", h ? "#" + h : location.pathname);
+  history.replaceState(null, "", location.pathname + (h ? "?" + h : ""));
 }
 function readHash() {
-  const p = new URLSearchParams(location.hash.slice(1));
+  // старі посилання мають фільтри після «#»
+  const p = new URLSearchParams(location.hash.length > 1 ? location.hash.slice(1) : location.search);
   state.specs = p.getAll("s").map(specKey).filter(k => DB.specs.has(k));
   state.clinics = p.getAll("c").map(Number).filter(id => DB.clinics.has(id));
   state.city = p.get("city") || ""; state.district = p.get("d") || "";
@@ -439,7 +425,9 @@ const withLL = (form, v) => v && form.elements.ll?.checked && !llParse(v).ll ? `
     if (p.get("open")) openClinic(+p.get("open"));
     setStatus("");
     await loadRare();
-    if (state.tab === "rare") rareShow(); else renderList(lastResult);
+    if (state.tab === "rare") rareShow();
+    else if (state.ll) apply({ fit: false }); // частина позначок ЛЛ береться з рідкісних записів
+    else renderList(lastResult);
     refreshClinic();
   } catch (e) {
     console.error(e); setStatus("Не вдалося завантажити дані: " + e.message, true);

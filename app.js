@@ -425,7 +425,9 @@ const withLL = (form, v) => v && form.elements.ll?.checked && !llParse(v).ll ? `
     if (p.get("open")) openClinic(+p.get("open"));
     setStatus("");
     await loadRare();
-    if (state.tab === "rare") rareShow(); else renderList(lastResult);
+    if (state.tab === "rare") rareShow();
+    else if (state.ll) apply({ fit: false }); // частина позначок ЛЛ береться з рідкісних записів
+    else renderList(lastResult);
     refreshClinic();
   } catch (e) {
     console.error(e); setStatus("Не вдалося завантажити дані: " + e.message, true);

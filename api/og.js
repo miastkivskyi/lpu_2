@@ -18,6 +18,7 @@ async function picture(f) {
     points = [...byLoc].map(([l, n]) => ({ lat: l.lat, lng: l.lng, color: "#f59e0b", label: String(n) }));
     totals = `${count(found.length, "запис", "записи", "записів")}, ${count(points.length, "адреса", "адреси", "адрес")} на карті`;
   } else {
+    if (f.ll) await loadRare(); // частина позначок ЛЛ береться з рідкісних записів
     // невідому спеціальність сайт теж пропускає
     const q = { ...f, specs: (f.specs || []).filter(k => db.specs.has(k)), clinics: (f.clinics || []).filter(id => db.clinics.has(id)) };
     const locs = opened ? opened.locs : db.locs.filter(l => clinicMatches(l, q));

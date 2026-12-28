@@ -22,7 +22,7 @@ function bindAuth() {
     e.preventDefault();
     const btn = e.submitter || $("authForm").querySelector("[type=submit]"); btn.disabled = true; $("authError").textContent = "";
     try {
-      await signIn($("surname").value, $("adminPassword").value);
+      await signIn($("surname").value);
       closeModal("authModal");
       await reloadEverything(`Вхід виконано: ${PROFILE.surname}${isAdmin() ? " (адміністратор)" : ""}.`);
       const a = afterLogin; afterLogin = null; if (a) a();

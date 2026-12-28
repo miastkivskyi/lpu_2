@@ -431,6 +431,7 @@ const withLL = (form, v) => v && form.elements.ll?.checked && !llParse(v).ll ? `
     await ensureSession();
     await loadAll();
     renderUser();
+    if (!PROFILE) requireLogin(); // вікно входу відкривається саме, доки людина не представиться
     const p = readHash();
     fillCities(); fillDistricts(); renderCats(); fillSpecNames(); bind();
     if (p.get("tab") === "rare") { rareReadHash(p); setTab("rare"); }

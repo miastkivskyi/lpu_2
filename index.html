@@ -89,9 +89,8 @@
   <form id="authForm" class="modal-card narrow">
     <button class="x" type="button" data-close aria-label="Закрити">×</button>
     <h2>Вхід</h2>
-    <p class="muted">Введіть прізвище або імʼя один раз, і сайт запамʼятає вас на цьому пристрої. Пароль потрібен лише адміністратору.</p>
-    <label class="fld">Прізвище або імʼя<input id="surname" required minlength="2" maxlength="80" autocomplete="family-name"></label>
-    <label class="fld">Пароль адміністратора <small>(необов’язково)</small><input id="adminPassword" type="password" autocomplete="current-password"></label>
+    <p class="muted">Введіть прізвище один раз, і сайт запамʼятає вас на цьому пристрої.</p>
+    <label class="fld">Прізвище<input id="surname" required autocapitalize="words" autocorrect="off" spellcheck="false" minlength="2" maxlength="80" autocomplete="family-name"></label>
     <p id="authError" class="err" role="alert"></p>
     <button class="btn primary" type="submit">Увійти</button>
   </form>

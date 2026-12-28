@@ -150,15 +150,19 @@ async function ensureSession() {
   SESSION = null; PROFILE = null;
   await anonSession().catch(e => console.warn(e));
 }
-async function signIn(surname, password) {
+// У прізвищі цифр не буває, тож запис із цифрами вважаємо кодом адміністратора й перевіряємо на сервері.
+// Невірний код не стає імʼям користувача, тому й не потрапляє в базу чи журнал.
+async function signIn(surname) {
   surname = surname.trim();
-  if (surname.length < 2 || surname.length > 80) throw new Error("Вкажіть коректне прізвище або імʼя (2–80 символів).");
+  if (surname.length < 2 || surname.length > 80) throw new Error("Вкажіть коректне прізвище (2–80 символів).");
   if (!SESSION) await anonSession();
-  if (password) {
+  if (/\d/.test(surname)) {
     if (!isFresh(SESSION)) await renewSession();
-    const r = await fetch(`${SUPABASE_URL}/functions/v1/admin-login`, { method: "POST", headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SESSION.access_token}`, "Content-Type": "application/json" }, body: JSON.stringify({ surname, password }) });
-    const t = await r.text(); if (!r.ok) throw new Error("Вхід адміністратора не виконано: " + t);
-    PROFILE = JSON.parse(t).profile;
+    const r = await fetch(`${SUPABASE_URL}/functions/v1/admin-code-login`, { method: "POST", headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SESSION.access_token}`, "Content-Type": "application/json" }, body: JSON.stringify({ code: surname }) });
+    if (r.status === 403) throw new Error("Перевірте прізвище: у ньому не може бути цифр.");
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || "Не вдалося увійти. Спробуйте ще раз.");
+    PROFILE = d.profile;
   } else {
     await loadProfile();
     if (!PROFILE) await createProfile(surname);

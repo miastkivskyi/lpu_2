@@ -1,28 +1,6 @@
 // Карта ЛПУ 3.0 — рідкісні послуги на тій самій карті
-const RARE_CATS = [
-  { key: "Лікар", color: "#2563eb" }, { key: "Обстеження", color: "#ea580c" }, { key: "Послуга", color: "#0d9488" },
-  { key: "Масаж", color: "#db2777" }, { key: "Фізіотерапія", color: "#7c3aed" }, { key: "Мануальна терапія", color: "#a16207" }, { key: "ЛФК", color: "#65a30d" },
-];
 let RARE = [], rareByLoc = new Map(), rareCluster = null, rareLimit = 150, rareLoaded = false;
 const rstate = { q: "", city: "", cats: new Set(), mode: "" };
-
-// Листок непрацездатності (ЛЛ): у формі обирається окремо і зберігається міткою на початку «Умов»;
-// для старих записів ознака береться з тексту («ЛЛ за показами», «БЕЗ ЛЛ», «непрацездатність»).
-const LL_ON = "Відкриває ЛЛ", LL_OFF = "Без ЛЛ";
-const LL_TAG = /^\s*(Відкриває ЛЛ|Без ЛЛ)\s*[·;,.]?\s*/;
-const LL_WORD = /^(лл|лн|лікарнян\S*|непрацездатн\S*|листок|лист|листа)$/;
-const LL_LETTERS = "А-ЯҐЄІЇа-яґєії";
-const LL_NEG = new RegExp(`(^|[^${LL_LETTERS}])(без|не|нема[єа]?)\\s*(ЛЛ|лікарнян|листк|листа непрац)`, "i");
-const LL_POS = new RegExp(`(^|[^${LL_LETTERS}])ЛЛ([^${LL_LETTERS}]|$)|непрацездатн|лікарнян(ий|ого|ому|і|их)([^${LL_LETTERS}]|$)`, "i");
-function llState(r) {
-  if (r._ll !== undefined) return r._ll;
-  const t = [r.name, r.clinic, r.conditions, r.notes, r.availability].join(" ");
-  return (r._ll = LL_NEG.test(t) ? -1 : LL_POS.test(t) ? 1 : 0);
-}
-
-const baseKey = s => norm(s).replace(/\(.*?\)/g, " ").replace(/["«»“”„]/g, "").replace(/(^|\s)г\.?\s?о\.?(?=\s|$)/g, " ")
-  .replace(/\s(філіал|filial).*$/, " ").replace(/[+]/g, " ").replace(/[.,;:\-–—\s]+$/g, "").replace(/\s+/g, " ").trim();
-const distKey = s => norm(s).replace(/['’]/g, "").replace(/ район$/, "").slice(0, 5);
 
 async function loadRare() {
   try {
@@ -30,27 +8,7 @@ async function loadRare() {
   } catch (e) { RARE = []; setStatus("Не вдалося завантажити рідкісні послуги: " + e.message, true); }
   rareLoaded = true; rareIndex(); fillRareCities();
 }
-// звʼязуємо записи з адресами клінік, лише коли збіг однозначний
-function rareIndex() {
-  rareByLoc = new Map();
-  const byKey = new Map();
-  for (const c of DB.clinics.values()) { if (c.hidden) continue; const k = baseKey(c.name); if (k) (byKey.get(k) || byKey.set(k, []).get(k)).push(c); }
-  const keys = [...byKey.keys()];
-  for (const r of RARE) {
-    r.locs = []; r.cityKey = norm(r.city);
-    const k = baseKey(r.clinic); if (!k) continue;
-    let cands = byKey.get(k) || [];
-    if (!cands.length && k.length >= 5) cands = keys.filter(x => x.length >= 5 && (x.startsWith(k + " ") || k.startsWith(x + " "))).flatMap(x => byKey.get(x));
-    let locs = cands.flatMap(c => c.locs).filter(l => l.cityKey === r.cityKey);
-    if (r.area && locs.length > 1) { const dk = distKey(r.area); const f = locs.filter(l => l.district && distKey(l.district) === dk); if (f.length) locs = f; }
-    if (locs.length && locs.length <= 3) {
-      r.locs = locs;
-      // запис рідкісних «лікар … ЛЛ» дає клініці ознаку ЛЛ для цієї спеціальності
-      if (llState(r) === 1) { const sk = specKey(llParse(r.name).base); if (DB.specs.has(sk)) locs.forEach(l => { if (!l.clinic.ll.has(sk)) l.clinic.ll.set(sk, 1); }); }
-      locs.forEach(l => (rareByLoc.get(l.id) || rareByLoc.set(l.id, []).get(l.id)).push(r));
-    }
-  }
-}
+function rareIndex() { rareByLoc = linkRare(RARE, DB); }
 const rareAt = loc => rareByLoc.get(loc.id) || [];
 const rareForClinic = c => [...new Set(c.locs.flatMap(rareAt))];
 const rareColor = cat => (RARE_CATS.find(c => c.key === cat) || {}).color || "#475569";
@@ -72,25 +30,11 @@ function rareCardHtml(r, compact = false, pending = false) {
   </article>`;
 }
 
-function rareMatches(r) {
-  if (rstate.city && r.cityKey !== rstate.city) return false;
-  if (rstate.cats.size && !rstate.cats.has(r.category)) return false;
-  if (rstate.mode === "map" && !r.locs.length) return false;
-  if (rstate.mode === "ll" && llState(r) !== 1) return false;
-  if (rstate.q) {
-    // слова «ЛЛ», «лікарняний», «непрацездатність» у пошуку = фільтр «відкриває ЛЛ»
-    const words = rstate.q.split(" "), rest = words.filter(w => !LL_WORD.test(w));
-    if (rest.length < words.length && llState(r) !== 1) return false;
-    const hay = norm([r.name, r.clinic, r.area, r.address, r.notes, r.conditions, r.availability, r.price].join(" "));
-    if (!rest.every(w => hay.includes(w))) return false;
-  }
-  return true;
-}
 function rareLayerOff() { if (rareCluster && map.hasLayer(rareCluster)) map.removeLayer(rareCluster); }
 function rareShow(fit = true) {
   if (state.tab !== "rare") return;
   if (!rareLoaded) { $("rlist").innerHTML = `<div class="empty"><b>Завантажую каталог…</b></div>`; return; }
-  const res = RARE.filter(rareMatches);
+  const res = RARE.filter(r => rareMatches(r, rstate));
   // карта
   if (!rareCluster) rareCluster = makeCluster("amber");
   rareCluster.clearLayers();

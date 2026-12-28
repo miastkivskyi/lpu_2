@@ -1,0 +1,7 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/og.js": { "maxDuration": 30, "includeFiles": "assets/fonts/*.ttf" },
+    "api/page.js": { "maxDuration": 10, "includeFiles": "index.html" }
+  }
+}

@@ -52,10 +52,13 @@ const isAdmin = () => !!PROFILE?.is_admin;
 
 // ---------- API ----------
 async function api(path, opts = {}) {
-  const r = await fetch(SUPABASE_URL + path, {
+  const send = () => fetch(SUPABASE_URL + path, {
     ...opts,
     headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SESSION?.access_token || SUPABASE_KEY}`, ...(opts.headers || {}) },
   });
+  if (SESSION && !isFresh(SESSION)) await renewSession();
+  let r = await send();
+  if (r.status === 401 && SESSION) { await renewSession(SESSION.access_token); r = await send(); }
   const t = await r.text();
   if (!r.ok) {
     let msg = t; try { const j = JSON.parse(t); msg = [j.message, j.details, j.hint].filter(Boolean).join(" · ") || t; } catch {}
@@ -75,46 +78,107 @@ async function fetchAll(path, page = 1000) {
 }
 
 // ---------- сесія та вхід ----------
-async function anonSession() {
-  const r = await fetch(`${SUPABASE_URL}/auth/v1/signup`, { method: "POST", headers: { apikey: SUPABASE_KEY, "Content-Type": "application/json" }, body: "{}" });
-  const t = await r.text(); if (!r.ok) throw new Error("Не вдалося створити сесію: " + t);
+// Сесія живе в localStorage, тож переживає закриття сайту й браузера. Токен доступу діє годину
+// і поновлюється через refresh_token; поруч лежить імʼя, щоб відновити вхід, якщо сесію скасує сервер.
+const isFresh = s => !!s?.access_token && s.expires_at > Date.now() / 1000 + 60;
+function readStored() {
+  try { return JSON.parse(localStorage.getItem(SESSION_KEY) || sessionStorage.getItem(SESSION_KEY) || "null"); } catch { return null; }
+}
+function storeSession() {
+  const { access_token, refresh_token, expires_at, user } = SESSION;
+  const data = JSON.stringify({ access_token, refresh_token, expires_at, user: { id: user.id }, profile: PROFILE });
+  try { localStorage.setItem(SESSION_KEY, data); sessionStorage.removeItem(SESSION_KEY); }
+  catch { try { sessionStorage.setItem(SESSION_KEY, data); } catch {} }
+}
+async function authRequest(path, body) {
+  const r = await fetch(`${SUPABASE_URL}/auth/v1/${path}`, { method: "POST", headers: { apikey: SUPABASE_KEY, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const t = await r.text();
+  if (!r.ok) throw Object.assign(new Error("Не вдалося створити сесію: " + t), { status: r.status });
   const d = JSON.parse(t);
-  SESSION = { ...d, expires_at: Math.floor(Date.now() / 1000) + (d.expires_in || 3600) };
-  sessionStorage.setItem(SESSION_KEY, JSON.stringify(SESSION));
+  return { ...d, expires_at: Math.floor(Date.now() / 1000) + (d.expires_in || 3600) };
+}
+async function anonSession() {
+  SESSION = await authRequest("signup", {});
+  storeSession();
+}
+async function createProfile(surname) {
+  try { await jsonPost("/rest/v1/lpu_user_profiles", { user_id: SESSION.user.id, surname, is_admin: false }, "return=minimal"); }
+  catch (e) { if (!/409|23505|duplicate/i.test(e.message)) throw e; }
+  await loadProfile();
 }
 async function loadProfile() {
   if (!SESSION?.user?.id) { PROFILE = null; return; }
   const rows = await api(`/rest/v1/lpu_user_profiles?select=surname,is_admin&user_id=eq.${encodeURIComponent(SESSION.user.id)}`);
   PROFILE = rows?.[0] || null;
 }
-async function ensureSession() {
+// Поновлює токен. Refresh-токен одноразовий, тому вкладки роблять це по черзі й беруть уже оновлену сесію зі сховища.
+// staleToken: токен, який сервер щойно відхилив, навіть якщо за часом він ще дійсний.
+let renewing = null;
+function renewSession(staleToken = null) {
+  const run = () => doRenew(staleToken);
+  return renewing ||= (navigator.locks ? navigator.locks.request("lpu2_session", run) : run()).finally(() => { renewing = null; });
+}
+async function doRenew(staleToken) {
+  const s = readStored() || SESSION;
+  if (isFresh(s) && s.access_token !== staleToken) { SESSION = s; return; }
   try {
-    const s = JSON.parse(sessionStorage.getItem(SESSION_KEY) || "null");
-    if (s?.access_token && s.expires_at > Date.now() / 1000 + 60) { SESSION = s; await loadProfile().catch(() => {}); return; }
-  } catch {}
+    if (!s.refresh_token) throw Object.assign(new Error("Немає refresh-токена"), { status: 400 });
+    SESSION = await authRequest("token?grant_type=refresh_token", { refresh_token: s.refresh_token });
+    PROFILE ||= s.profile || null;
+    storeSession();
+  } catch (e) {
+    // збій мережі чи сервера: збережений вхід не чіпаємо, спробуємо наступного разу
+    if (![400, 401, 403, 404].includes(e.status)) throw e;
+    // сесію скасовано: нова сесія з тим самим імʼям; адміністратор мусить увійти з паролем ще раз
+    const old = s.profile;
+    SESSION = await authRequest("signup", {}); PROFILE = null;
+    if (old?.surname && !old.is_admin) await createProfile(old.surname);
+    storeSession();
+  }
+}
+async function ensureSession() {
+  const s = readStored();
+  if (s?.access_token && s.user?.id) {
+    SESSION = s; PROFILE = s.profile || null;
+    try {
+      if (!isFresh(s)) await renewSession();
+    } catch (e) { console.warn(e); SESSION = null; PROFILE = null; return; }
+    await loadProfile().catch(e => console.warn(e));
+    if (SESSION) storeSession();
+    return;
+  }
   SESSION = null; PROFILE = null;
   await anonSession().catch(e => console.warn(e));
 }
 async function signIn(surname, password) {
   surname = surname.trim();
-  if (surname.length < 2 || surname.length > 80) throw new Error("Вкажіть коректне прізвище (2–80 символів).");
+  if (surname.length < 2 || surname.length > 80) throw new Error("Вкажіть коректне прізвище або імʼя (2–80 символів).");
   if (!SESSION) await anonSession();
   if (password) {
+    if (!isFresh(SESSION)) await renewSession();
     const r = await fetch(`${SUPABASE_URL}/functions/v1/admin-login`, { method: "POST", headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SESSION.access_token}`, "Content-Type": "application/json" }, body: JSON.stringify({ surname, password }) });
     const t = await r.text(); if (!r.ok) throw new Error("Вхід адміністратора не виконано: " + t);
     PROFILE = JSON.parse(t).profile;
   } else {
     await loadProfile();
-    if (!PROFILE) {
-      try { await jsonPost("/rest/v1/lpu_user_profiles", { user_id: SESSION.user.id, surname, is_admin: false }, "return=minimal"); }
-      catch (e) { if (!/409|23505|duplicate/i.test(e.message)) throw e; }
-      await loadProfile();
-    }
+    if (!PROFILE) await createProfile(surname);
   }
   if (!PROFILE) throw new Error("Не вдалося завантажити профіль.");
-  sessionStorage.setItem(SESSION_KEY, JSON.stringify(SESSION));
+  storeSession();
 }
-function signOut() { sessionStorage.removeItem(SESSION_KEY); location.reload(); }
+async function signOut() {
+  const token = SESSION?.access_token;
+  localStorage.removeItem(SESSION_KEY); sessionStorage.removeItem(SESSION_KEY);
+  // скасовуємо сесію й на сервері; якщо не вийшло, на пристрої її вже немає
+  if (token) await fetch(`${SUPABASE_URL}/auth/v1/logout?scope=local`, { method: "POST", headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(3000) }).catch(() => {});
+  location.reload();
+}
+// вхід або вихід в одній вкладці одразу діє в інших
+window.addEventListener("storage", e => {
+  if (e.key !== SESSION_KEY) return;
+  const p = readStored()?.profile;
+  if ((p?.surname || "") !== (PROFILE?.surname || "") || !!p?.is_admin !== isAdmin()) location.reload();
+});
 
 // ---------- дані ----------
 async function loadAll() {

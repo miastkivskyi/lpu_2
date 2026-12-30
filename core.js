@@ -60,8 +60,9 @@ async function authRequest(path, body) {
   const d = JSON.parse(t);
   return { ...d, expires_at: Math.floor(Date.now() / 1000) + (d.expires_in || 3600) };
 }
-async function anonSession() {
-  SESSION = await authRequest("signup", {});
+// Користувача в Supabase створюємо лише тоді, коли людина ввела прізвище; full_name видно там у «Display name».
+async function anonSession(surname) {
+  SESSION = await authRequest("signup", surname ? { data: { full_name: surname } } : {});
   storeSession();
 }
 async function createProfile(surname) {
@@ -92,11 +93,14 @@ async function doRenew(staleToken) {
   } catch (e) {
     // збій мережі чи сервера: збережений вхід не чіпаємо, спробуємо наступного разу
     if (![400, 401, 403, 404].includes(e.status)) throw e;
-    // сесію скасовано: нова сесія з тим самим імʼям; адміністратор мусить увійти з паролем ще раз
+    // сесію скасовано: нова сесія з тим самим прізвищем; адміністратор мусить ввести код ще раз
     const old = s.profile;
-    SESSION = await authRequest("signup", {}); PROFILE = null;
-    if (old?.surname && !old.is_admin) await createProfile(old.surname);
-    storeSession();
+    SESSION = null; PROFILE = null;
+    if (old?.surname && !old.is_admin) {
+      SESSION = await authRequest("signup", { data: { full_name: old.surname } });
+      await createProfile(old.surname);
+      storeSession();
+    } else { localStorage.removeItem(SESSION_KEY); sessionStorage.removeItem(SESSION_KEY); }
   }
 }
 async function ensureSession() {
@@ -105,22 +109,23 @@ async function ensureSession() {
     SESSION = s; PROFILE = s.profile || null;
     try {
       if (!isFresh(s)) await renewSession();
-    } catch (e) { console.warn(e); SESSION = null; PROFILE = null; return; }
+    } catch (e) { console.warn(e); SESSION = null; return; } // збій мережі: людину памʼятаємо, прізвище вдруге не питаємо
+    if (!SESSION) return;
     await loadProfile().catch(e => console.warn(e));
     if (SESSION) storeSession();
     return;
   }
   SESSION = null; PROFILE = null;
-  await anonSession().catch(e => console.warn(e));
 }
 // У прізвищі цифр не буває, тож запис із цифрами вважаємо кодом адміністратора й перевіряємо на сервері.
 // Невірний код не стає імʼям користувача, тому й не потрапляє в базу чи журнал.
 async function signIn(surname) {
   surname = surname.trim();
   if (surname.length < 2 || surname.length > 80) throw new Error("Вкажіть коректне прізвище (2–80 символів).");
-  if (!SESSION) await anonSession();
-  if (/\d/.test(surname)) {
-    if (!isFresh(SESSION)) await renewSession();
+  const isCode = /\d/.test(surname);
+  if (!isFresh(SESSION) && (SESSION || readStored()?.access_token)) await renewSession();
+  if (!SESSION) await anonSession(isCode ? "" : surname);
+  if (isCode) {
     const r = await fetch(`${SUPABASE_URL}/functions/v1/admin-code-login`, { method: "POST", headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SESSION.access_token}`, "Content-Type": "application/json" }, body: JSON.stringify({ code: surname }) });
     if (r.status === 403) throw new Error("Перевірте прізвище: у ньому не може бути цифр.");
     const d = await r.json().catch(() => ({}));
@@ -180,7 +185,7 @@ function closeModal(id) { $(id).hidden = true; if (![...document.querySelectorAl
 document.addEventListener("click", e => { const c = e.target.closest("[data-close]"); if (c) { const m = c.closest(".modal"); if (m) { closeModal(m.id); if (m.id === "askModal") askResolve?.(null); } } });
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape") return;
-  const open = [...document.querySelectorAll(".modal")].filter(m => !m.hidden).pop();
+  const open = [...document.querySelectorAll(".modal")].filter(m => !m.hidden && m.id !== "authModal").pop(); // вікно входу не закривається
   if (open) { closeModal(open.id); if (open.id === "askModal") askResolve?.(null); }
 });
 let askResolve = null;

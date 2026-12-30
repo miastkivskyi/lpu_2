@@ -1,5 +1,10 @@
 // Карта ЛПУ 3.0 — вхід, редагування спеціальностей, адмін-панель
-let afterLogin = null;
+let afterLogin = null, firstLogin = null;
+// Перше відвідування: карта чекає, доки людина введе прізвище. Хто вже входив, цього вікна не бачить.
+function waitForLogin() {
+  requireLogin();
+  return new Promise(res => { firstLogin = res; });
+}
 
 function renderUser() {
   $("loginBtn").hidden = !!PROFILE; $("logoutBtn").hidden = !PROFILE;
@@ -24,6 +29,7 @@ function bindAuth() {
     try {
       await signIn($("surname").value);
       closeModal("authModal");
+      if (firstLogin) { firstLogin(); firstLogin = null; return; }
       await reloadEverything(`Вхід виконано: ${PROFILE.surname}${isAdmin() ? " (адміністратор)" : ""}.`);
       const a = afterLogin; afterLogin = null; if (a) a();
     } catch (err) { $("authError").textContent = err.message; }
